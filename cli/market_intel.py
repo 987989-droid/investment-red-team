@@ -4,11 +4,15 @@
 Zero external runtime dependencies (Python stdlib only) and strictly zero PII.
 Generates a unified `00_context_packet.md` (and optional JSON) combining:
 1. Technical indicators with explicit trading date (`trade_date`) per symbol
-   (MA20/MA60/MA200, RSI-14, 20D drawdown, Volume Ratio, Gap %)
+   (MA20/MA60/MA200, RSI-14, 20D drawdown, Volume Ratio, Gap %) and explicit
+   warning in `signals` when the latest trading bar's close is missing.
 2. Trusted-source news filtering:
    - Strictly within the last 3 days (`max_age_days=3`)
    - Publisher tier matched ONLY against the RSS `<source>` field (never the headline)
-   - Whole-word boundary matching for English keywords (prevents "war" matching "software", "ban" matching "bank")
+   - Whole-word & inflection/hyphen-aware event phrase matching:
+     * Governance shocks require executive/board role + transition verb (not bare role names)
+     * Reversal catalysts require explicit reversal event phrases (not bare "returns"/"回歸")
+   - Sort all filtered trusted items (Tier-1 + event-tagged first) BEFORE truncating to `max_items`
 3. Automatic Event Shock / Reversal regime classification & dynamic weight summary
    (descriptive risk synthesis only — no prescriptive trading action directives).
 """
@@ -72,29 +76,6 @@ TIER2_PUBLISHERS = (
     "科技新報",
 )
 
-# High-impact event shock keywords (Governance / Regulatory / Supply Chain / Guidance)
-SHOCK_KEYWORDS: Dict[str, Tuple[str, ...]] = {
-    "TYPE_A_GOVERNANCE": (
-        "resign", "resigns", "resigned", "resignation", "steps down", "stepped down",
-        "ousted", "fired", "returns as ceo", "reinstated", "ceo", "chief executive", "successor",
-        "辭職", "請辭", "復職", "回歸", "執行長", "董事長", "換帥", "內鬥", "卸任",
-    ),
-    "TYPE_B_FUNDAMENTAL_SHOCK": (
-        "ban", "bans", "banned", "export control", "export controls", "sanction", "sanctions",
-        "antitrust", "investigation", "subpoena", "guidance cut", "slashes outlook",
-        "order cut", "recall", "layoff", "layoffs",
-        "禁令", "制裁", "出口管制", "砍單", "下修財測", "反壟斷", "調查", "召回",
-    ),
-    "TYPE_C_MACRO_TARIFF": (
-        "tariff", "tariffs", "fed rate", "recession", "war", "geopolitical", "currency",
-        "關稅", "升息", "降息", "匯率", "地緣政治", "景氣衰退",
-    ),
-    "REVERSAL_CATALYST": (
-        "reinstated", "returns", "lifted", "approved", "beats estimates", "raises guidance",
-        "復職", "回歸", "解禁", "撤銷禁令", "上修財測", "優於預期",
-    ),
-}
-
 
 def _is_ascii_term(term: str) -> bool:
     return all(ord(ch) < 128 for ch in term)
@@ -103,16 +84,93 @@ def _is_ascii_term(term: str) -> bool:
 def _compile_whole_word_pattern(term: str) -> Pattern[str]:
     escaped = re.escape(term)
     if _is_ascii_term(term):
-        # Strict ASCII word boundaries so "ban" does not match "bank" and "war" does not match "software"
         return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", re.IGNORECASE)
     return re.compile(escaped, re.IGNORECASE)
 
 
+def _w(expr: str) -> Pattern[str]:
+    """Compile an ASCII regex expression with strict alphanumeric word boundaries."""
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{expr})(?![A-Za-z0-9])", re.IGNORECASE)
+
+
 TIER1_PATTERNS: Tuple[Pattern[str], ...] = tuple(_compile_whole_word_pattern(p) for p in TIER1_PUBLISHERS)
 TIER2_PATTERNS: Tuple[Pattern[str], ...] = tuple(_compile_whole_word_pattern(p) for p in TIER2_PUBLISHERS)
+
+# Reusable executive/governance role expressions (NEVER matched alone; must pair with transition verb/event)
+_EN_ROLE = (
+    r"ceo|cfo|coo|cto|chief[\s-]+(?:executive|financial|operating|technology)(?:[\s-]+officer)?"
+    r"|chair(?:man|woman|person)?|president|founder|co[\s-]?founder|director|executive|leadership|board"
+)
+_EN_TRANSITION = (
+    r"resign(?:s|ed|ing|ation)?|step(?:s|ped|ping)?[\s-]+down|oust(?:s|ed|ing|er)?"
+    r"|fire(?:s|d|ing)?|dismiss(?:es|ed|ing|al)?|suspend(?:s|ed|ing|sion)?"
+    r"|remov(?:e|es|ed|ing|al)|replac(?:e|es|ed|ing|ement)|depart(?:s|ed|ing|ure)?"
+    r"|exit(?:s|ed|ing)?|reinstat(?:e|es|ed|ing|ement)|shake[\s-]?up|overhaul"
+    r"|succession|successor|turmoil|drama|infighting|proxy[\s-]+fight"
+)
+_EN_WORD_GAP = r"(?:\s+[a-z0-9'$&.-]+){0,4}\s+"
+_ZH_ROLE = r"(?:執行長|董事長|副董事長|總經理|財務長|創辦人|董事會|高層|CEO|CFO)"
+_ZH_TRANSITION_UNAMBIGUOUS = (
+    r"辭職|請辭|閃辭|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任"
+)
+
+# High-impact event regex patterns (whole-word, inflection & hyphen aware, no bare role or bare "returns"/"回歸")
 SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
-    tag: tuple(_compile_whole_word_pattern(kw) for kw in kws)
-    for tag, kws in SHOCK_KEYWORDS.items()
+    "TYPE_A_GOVERNANCE": (
+        # English: unambiguous resignation/ouster/reinstatement terms
+        _w(r"resign(?:s|ed|ing|ations?)|step(?:s|ped|ping)?[\s-]+down|oust(?:s|ed|ing|er)?|reinstat(?:e|es|ed|ing|ement)|proxy[\s-]+fight|boardroom[\s-]+battle"),
+        # English: executive role + transition/turmoil verb/noun in either order
+        _w(rf"(?:{_EN_ROLE}){_EN_WORD_GAP}(?:{_EN_TRANSITION})"),
+        _w(rf"(?:{_EN_TRANSITION}){_EN_WORD_GAP}(?:{_EN_ROLE})"),
+        # English: executive explicitly returning to leadership role
+        _w(rf"(?:{_EN_ROLE})\s+return(?:s|ed|ing)?\s+(?:as\s+(?:{_EN_ROLE})|to\s+(?:helm|lead|office|role|board|post)|after\b)"),
+        _w(rf"return(?:s|ed|ing)?\s+as\s+(?:{_EN_ROLE})"),
+        # Chinese: unambiguous governance transition terms
+        re.compile(rf"(?:{_ZH_TRANSITION_UNAMBIGUOUS})"),
+        # Chinese: executive role + 回歸 / 重掌 (explicitly requires role, never matches 營收回歸)
+        re.compile(rf"{_ZH_ROLE}[^，。；\n]{{0,4}}(?:回歸|重掌)"),
+    ),
+    "TYPE_B_FUNDAMENTAL_SHOCK": (
+        # English: bans, export-control(s), sanctions, antitrust, investigations, probes, recalls, order/guidance cuts, layoffs, bankruptcy
+        _w(r"ban(?:s|ned|ning)?"),
+        _w(r"export[\s-]+control(?:s|led|ling)?"),
+        _w(r"sanction(?:s|ed|ing)?"),
+        _w(r"anti[\s-]?trust"),
+        _w(r"investigat(?:e|es|ed|ing|ion|ions)"),
+        _w(r"(?:sec|doj|ftc|regulator(?:s|y)?|antitrust|criminal|fraud|federal|government|authorities|us|eu|china)\s+prob(?:e|es|ed|ing)"),
+        _w(r"prob(?:e|es|ed|ing)\s+(?:into|over)"),
+        _w(r"subpoena(?:s|ed|ing)?|indict(?:s|ed|ing|ment|ments)?"),
+        _w(r"guidance[\s-]+cut(?:s)?|order[\s-]+cut(?:s)?"),
+        _w(r"(?:cut|cuts|cutting|slash|slashes|slashed|slashing|lower|lowers|lowered|lowering|trim|trims|trimmed|trimming)(?:\s+[a-z0-9'-]+){0,2}\s+(?:guidance|outlook|forecast|forecasts|orders?)"),
+        _w(r"recall(?:s|ed|ing)?"),
+        _w(r"layoff(?:s)?|lay[\s-]+off(?:s)?|laid[\s-]+off"),
+        _w(r"debt[\s-]+default|bond[\s-]+default|bankrupt(?:cy)?|insolven(?:cy|t)|delist(?:s|ed|ing)?"),
+        # Chinese: regulatory/legal/supply-chain fundamental shocks
+        re.compile(r"禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|調查|召回|檢調|搜索|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員"),
+    ),
+    "TYPE_C_MACRO_TARIFF": (
+        _w(r"tariff(?:s)?"),
+        _w(r"trade[\s-]+war(?:s)?|war(?:s)?"),
+        _w(r"fed[\s-]+rate(?:s)?|rate[\s-]+hike(?:s)?|rate[\s-]+cut(?:s)?"),
+        _w(r"recession(?:s|ary)?|geopolitical"),
+        _w(r"currency[\s-]+(?:crisis|crash|shock|plunge|devaluation)"),
+        re.compile(r"關稅|貿易戰|升息|降息|地緣政治|景氣衰退|經濟衰退|匯損"),
+    ),
+    "REVERSAL_CATALYST": (
+        # English: explicit executive reinstatement / return phrases (NEVER bare "returns")
+        _w(rf"return(?:s|ed|ing)?\s+as\s+(?:{_EN_ROLE})"),
+        _w(rf"back\s+as\s+(?:{_EN_ROLE})"),
+        _w(rf"(?:{_EN_ROLE})\s+return(?:s|ed|ing)?\s+(?:to\s+(?:helm|lead|office|role|board|post)|after\b)"),
+        _w(r"reinstat(?:e|es|ed|ing|ement)"),
+        # English: explicit lifting/revoking/dropping of bans, export-controls, sanctions, tariffs, or probes (passive & active voice)
+        _w(r"(?:ban(?:s)?|export[\s-]+control(?:s)?|sanction(?:s)?|tariff(?:s)?|restriction(?:s)?)(?:\s+[a-z0-9'-]+){0,2}\s+(?:lifted|eased|revoked|dropped|waived|removed|suspended|reversed)"),
+        _w(r"(?:lift|lifts|lifted|lifting|ease|eases|eased|easing|revoke|revokes|revoked|revoking|drop|drops|dropped|waive|waives|waived|remove|removes|removed|suspend|suspends|suspended|reverse|reverses|reversed)(?:\s+[a-z0-9'-]+){0,3}\s+(?:ban(?:s)?|export[\s-]+control(?:s)?|sanction(?:s)?|tariff(?:s)?|restriction(?:s)?)"),
+        _w(r"(?:investigation|probe|antitrust\s+(?:case|suit|lawsuit|probe|investigation)|lawsuit)(?:\s+[a-z0-9'-]+){0,2}\s+(?:dropped|dismissed|closed|settled|ended)"),
+        _w(r"(?:drop|drops|dropped|dismiss|dismisses|dismissed|close|closes|closed|end|ends|ended|settle|settles|settled)(?:\s+[a-z0-9'-]+){0,2}\s+(?:investigation|probe|antitrust\s+(?:case|suit|lawsuit|probe|investigation)|lawsuit)"),
+        # Chinese: explicit event reversal phrases (NEVER bare "回歸")
+        re.compile(rf"復職|官復原職|重掌|回任(?:執行長|董事長|副董事長|總經理|CEO)|{_ZH_ROLE}[^，。；\n]{{0,4}}(?:回歸|回任|復職)"),
+        re.compile(r"解禁|撤銷禁令|解除(?:禁令|管制|制裁|出口管制)|豁免關稅|取消關稅|暫緩關稅"),
+    ),
 }
 
 
@@ -252,16 +310,30 @@ def compute_technical_from_yahoo_chart(payload: dict, market: str, fallback_symb
     raw_highs = quote.get("high") or []
     raw_vols = quote.get("volume") or []
 
+    # Detect whether the latest bar's close is missing (do NOT silently fall back to prior day)
+    latest_close_missing = False
+    missing_trade_date = "最新交易日"
+    if raw_closes:
+        tail_close = raw_closes[-1]
+        if not (isinstance(tail_close, (int, float)) and tail_close > 0):
+            latest_close_missing = True
+            tail_idx = len(raw_closes) - 1
+            if tail_idx < len(timestamps) and isinstance(timestamps[tail_idx], (int, float)):
+                missing_trade_date = unix_ts_to_trade_date(timestamps[tail_idx], gmtoffset)
+
     bars: List[Tuple[Optional[float], float, float, float, float]] = []
-    for idx, (o, h, c, v) in enumerate(zip(raw_opens, raw_highs, raw_closes, raw_vols)):
+    for idx, c in enumerate(raw_closes):
         if isinstance(c, (int, float)) and c > 0:
             ts = timestamps[idx] if idx < len(timestamps) and isinstance(timestamps[idx], (int, float)) else None
+            o = raw_opens[idx] if idx < len(raw_opens) else None
+            h = raw_highs[idx] if idx < len(raw_highs) else None
+            v = raw_vols[idx] if idx < len(raw_vols) else None
             bars.append((
                 float(ts) if ts is not None else None,
-                float(o) if isinstance(o, (int, float)) else float(c),
-                float(h) if isinstance(h, (int, float)) else float(c),
+                float(o) if isinstance(o, (int, float)) and o > 0 else float(c),
+                float(h) if isinstance(h, (int, float)) and h > 0 else float(c),
                 float(c),
-                float(v) if isinstance(v, (int, float)) else 0.0,
+                float(v) if isinstance(v, (int, float)) and v > 0 else 0.0,
             ))
 
     if not bars:
@@ -270,7 +342,8 @@ def compute_technical_from_yahoo_chart(payload: dict, market: str, fallback_symb
             currency=str(meta.get("currency") or "USD"), trade_date="N/A", close=None,
             change_1d_pct=None, change_5d_pct=None, change_20d_pct=None,
             ma20=None, ma60=None, ma200=None, rsi14=None, drawdown_20d_pct=None,
-            volume_ratio_20d=None, gap_pct=None, regime="UNAVAILABLE", error="No valid OHLCV bars",
+            volume_ratio_20d=None, gap_pct=None, regime="UNAVAILABLE",
+            signals=["收盤資料缺漏，無有效交易日數據"], error="No valid OHLCV bars",
         )
 
     closes = [b[3] for b in bars]
@@ -300,6 +373,9 @@ def compute_technical_from_yahoo_chart(payload: dict, market: str, fallback_symb
     regime, signals = classify_technical_regime(
         latest_close, change_1d, change_5d, ma20, ma60, drawdown_20d, vol_ratio, gap_pct
     )
+
+    if latest_close_missing:
+        signals.insert(0, f"最新交易日（{missing_trade_date}）收盤缺值，改以 {trade_date} 計算")
 
     return TechnicalSnapshot(
         market=market,
@@ -354,7 +430,7 @@ def classify_publisher_tier(source_name: str) -> Optional[str]:
 
 
 def detect_event_tags(text: str) -> List[str]:
-    """Match event shock keywords using whole-word boundaries for ASCII terms."""
+    """Match event shock / reversal phrases using whole-word & morphological patterns."""
     tags: List[str] = []
     for tag, patterns in SHOCK_PATTERNS.items():
         if any(pat.search(text) for pat in patterns):
@@ -389,11 +465,11 @@ def parse_google_news_rss(
     max_age_days: int = 3,
     now_utc: Optional[datetime] = None,
 ) -> List[TrustedNewsItem]:
-    """Parse Google News RSS with strict 3-day recency and source-field-only tier checks."""
+    """Parse Google News RSS with 3-day recency, source-only tier check, and sort-before-truncate."""
     ref_now = now_utc or utc_now()
     cutoff = ref_now - timedelta(days=max_age_days)
     root = ET.fromstring(xml_text)
-    items: List[TrustedNewsItem] = []
+    candidates: List[Tuple[datetime, TrustedNewsItem]] = []
 
     for elem in root.findall("./channel/item"):
         title = (elem.findtext("title") or "").strip()
@@ -412,28 +488,36 @@ def parse_google_news_rss(
         if not tier:
             continue
 
-        # 3. Strip trailing " - <Source>" before whole-word keyword scan so source names don't pollute tags
+        # 3. Strip trailing " - <Source>" before keyword scan so source names don't pollute tags
         clean_headline = title
         if source_name and clean_headline.endswith(f" - {source_name}"):
             clean_headline = clean_headline[: -(len(source_name) + 3)].strip()
 
         tags = detect_event_tags(clean_headline)
-        items.append(
-            TrustedNewsItem(
-                query=query,
-                title=title,
-                source=source_name,
-                tier=tier,
-                published=pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                link=link,
-                event_tags=tags,
+        candidates.append(
+            (
+                pub_dt,
+                TrustedNewsItem(
+                    query=query,
+                    title=title,
+                    source=source_name,
+                    tier=tier,
+                    published=pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    link=link,
+                    event_tags=tags,
+                ),
             )
         )
-        if len(items) >= max_items:
-            break
 
-    items.sort(key=lambda x: (0 if x.tier == "TIER_1" else 1, 0 if x.event_tags else 1))
-    return items
+    # Sort ALL filtered items first (Tier-1 -> event-tagged -> newest), THEN truncate to max_items
+    candidates.sort(
+        key=lambda pair: (
+            0 if pair[1].tier == "TIER_1" else 1,
+            0 if pair[1].event_tags else 1,
+            -pair[0].timestamp(),
+        )
+    )
+    return [item for _, item in candidates[:max_items]]
 
 
 def fetch_trusted_news(
@@ -598,7 +682,7 @@ def render_context_markdown(
         "",
         "---",
         "",
-        "## 二、近 3 日可信來源新聞事件雷達（僅比對來源欄 Tier-1 / Tier-2，整詞比對關鍵字｜供 Gemini Pro #1 判讀）",
+        "## 二、近 3 日可信來源新聞事件雷達（僅比對來源欄 Tier-1 / Tier-2，整詞與片語比對｜供 Gemini Pro #1 判讀）",
         "",
     ])
     if not news_items:

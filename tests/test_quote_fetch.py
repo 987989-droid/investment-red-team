@@ -73,6 +73,69 @@ class QuoteFetchTests(unittest.TestCase):
         self.assertEqual(len(parsed), 5)
         self.assertEqual(parsed[0]["trade_date"], quotes[0].trade_date)
 
+    def test_g5_range_5d_uses_last_two_valid_daily_closes(self):
+        ts = [1795397400 + 86400 * i for i in range(5)]
+        closes = [101.0, 102.0, 103.0, 104.0, 105.0]
+        payload = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {
+                            "symbol": "2330.TW",
+                            "regularMarketPrice": 105.0,
+                            "chartPreviousClose": 100.0,
+                            "regularMarketTime": ts[-1],
+                            "gmtoffset": 28800,
+                            "currency": "TWD",
+                        },
+                        "timestamp": ts,
+                        "indicators": {"quote": [{"close": closes}]},
+                    }
+                ]
+            }
+        }
+        res = parse_yahoo_chart_payload(payload, "tw", "2330.TW")
+        self.assertEqual(res.price, 105.0)
+        self.assertEqual(res.change_pct, 0.96)
+        self.assertIsNone(res.error)
+
+    def test_g6_quote_flags_missing_latest_close_instead_of_silent_fallback(self):
+        ts = [1795397400 + 86400 * i for i in range(5)]
+        payload = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {
+                            "symbol": "0050.TW",
+                            "regularMarketPrice": 104.0,
+                            "chartPreviousClose": 100.0,
+                            "regularMarketTime": ts[-2],
+                            "gmtoffset": 28800,
+                            "currency": "TWD",
+                        },
+                        "timestamp": ts,
+                        "indicators": {"quote": [{"close": [101.0, 102.0, 103.0, 104.0, None]}]},
+                    }
+                ]
+            }
+        }
+        res = parse_yahoo_chart_payload(payload, "etf", "0050.TW")
+        self.assertIsNotNone(res.error)
+        self.assertIn("缺", res.error)
+
+    def test_g7_twse_fallback_returns_none_price_when_trade_price_missing(self):
+        from unittest import mock
+        from cli import quote_fetch as qf
+
+        with mock.patch.object(
+            qf, "http_get_json", return_value={"msgArray": [{"z": "-", "y": "100.0", "d": "20261130", "n": "T"}]}
+        ):
+            res = qf.fetch_twse_fallback("2330.TW", "tw")
+        self.assertIsNone(res.price)
+        self.assertIsNone(res.change_pct)
+        self.assertEqual(res.trade_date, "2026-11-30")
+        self.assertIsNotNone(res.error)
+
 
 if __name__ == "__main__":
     unittest.main()

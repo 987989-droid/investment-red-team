@@ -144,29 +144,70 @@ def parse_yahoo_chart_payload(payload: dict, market: str, fallback_symbol: str) 
 
     res0 = results[0]
     meta = res0.get("meta") or {}
-    price = meta.get("regularMarketPrice")
-    prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
-    change_pct: Optional[float] = None
-    if isinstance(price, (int, float)) and isinstance(prev_close, (int, float)) and prev_close:
-        change_pct = round(((price - prev_close) / prev_close) * 100.0, 2)
+    gmtoffset = meta.get("gmtoffset", 0)
+    timestamps = res0.get("timestamp") or []
+    quote_block = ((res0.get("indicators") or {}).get("quote") or [{}])[0]
+    raw_closes = quote_block.get("close") or []
 
-    raw_ts = meta.get("regularMarketTime")
-    if not isinstance(raw_ts, (int, float)):
-        timestamps = res0.get("timestamp") or []
-        valid_ts = [t for t in timestamps if isinstance(t, (int, float))]
-        raw_ts = valid_ts[-1] if valid_ts else None
-    trade_date = unix_ts_to_trade_date(raw_ts, meta.get("gmtoffset", 0))
+    # Collect valid (timestamp, close) daily bars and detect trailing missing close
+    valid_bars: List[tuple[Optional[float], float]] = []
+    latest_close_missing = False
+    missing_trade_date = "最新交易日"
+    if raw_closes:
+        tail_val = raw_closes[-1]
+        if not (isinstance(tail_val, (int, float)) and tail_val > 0):
+            latest_close_missing = True
+            tail_idx = len(raw_closes) - 1
+            if tail_idx < len(timestamps) and isinstance(timestamps[tail_idx], (int, float)):
+                missing_trade_date = unix_ts_to_trade_date(timestamps[tail_idx], gmtoffset)
+        for idx, c in enumerate(raw_closes):
+            if isinstance(c, (int, float)) and c > 0:
+                ts = timestamps[idx] if idx < len(timestamps) and isinstance(timestamps[idx], (int, float)) else None
+                valid_bars.append((float(ts) if ts is not None else None, float(c)))
+
+    price: Optional[float] = None
+    change_pct: Optional[float] = None
+    error_msg: Optional[str] = None
+    raw_ts: Optional[object] = None
+
+    if valid_bars:
+        # G5: Always compute 1-day change from the last two valid daily closes (not multi-day chartPreviousClose)
+        raw_ts, latest_close = valid_bars[-1]
+        price = round(latest_close, 4)
+        if len(valid_bars) >= 2:
+            prev_close = valid_bars[-2][1]
+            if prev_close:
+                change_pct = round(((latest_close - prev_close) / prev_close) * 100.0, 2)
+        elif isinstance(meta.get("previousClose"), (int, float)) and meta["previousClose"]:
+            prev_close = float(meta["previousClose"])
+            change_pct = round(((latest_close - prev_close) / prev_close) * 100.0, 2)
+    else:
+        # Fallback when payload contains meta only without OHLCV series
+        meta_price = meta.get("regularMarketPrice")
+        price = round(float(meta_price), 4) if isinstance(meta_price, (int, float)) else None
+        prev_close = meta.get("previousClose") or meta.get("chartPreviousClose")
+        if price is not None and isinstance(prev_close, (int, float)) and prev_close:
+            change_pct = round(((price - float(prev_close)) / float(prev_close)) * 100.0, 2)
+        raw_ts = meta.get("regularMarketTime")
+
+    if raw_ts is None:
+        raw_ts = meta.get("regularMarketTime")
+    trade_date = unix_ts_to_trade_date(raw_ts, gmtoffset)
+
+    if latest_close_missing:
+        error_msg = f"最新交易日（{missing_trade_date}）收盤資料缺漏，暫顯示 {trade_date}"
 
     return QuoteResult(
         market=market,
         symbol=str(meta.get("symbol") or fallback_symbol),
         name=str(meta.get("shortName") or meta.get("longName") or fallback_symbol),
-        price=round(float(price), 4) if isinstance(price, (int, float)) else None,
+        price=price,
         change_pct=change_pct,
         currency=str(meta.get("currency") or "USD"),
         trade_date=trade_date,
         source="yahoo-chart",
         timestamp_utc=utc_now_iso(),
+        error=error_msg,
     )
 
 
@@ -186,15 +227,32 @@ def fetch_twse_fallback(symbol: str, market: str, timeout: float = 10.0) -> Quot
     if not items:
         raise ValueError("Empty TWSE response")
     item = items[0]
-    raw_price = item.get("z")
-    if not raw_price or raw_price == "-":
-        raw_price = item.get("y")
-    prev_close_raw = item.get("y")
-    price = float(raw_price) if raw_price and raw_price != "-" else None
-    prev_close = float(prev_close_raw) if prev_close_raw and prev_close_raw != "-" else None
+    raw_price = str(item.get("z") or "").strip()
+    prev_close_raw = str(item.get("y") or "").strip()
+
+    # G7: Never substitute yesterday's close (y) as current trade price when z is missing, '-', or <= 0
+    price: Optional[float] = None
+    if raw_price and raw_price != "-":
+        try:
+            parsed_z = float(raw_price)
+            if parsed_z > 0:
+                price = parsed_z
+        except ValueError:
+            price = None
+    prev_close: Optional[float] = None
+    if prev_close_raw and prev_close_raw != "-":
+        try:
+            parsed_y = float(prev_close_raw)
+            if parsed_y > 0:
+                prev_close = parsed_y
+        except ValueError:
+            prev_close = None
     change_pct = None
+    error_msg: Optional[str] = None
     if price is not None and prev_close:
         change_pct = round(((price - prev_close) / prev_close) * 100.0, 2)
+    elif price is None:
+        error_msg = "TWSE 當日無成交價（z 缺值），未以昨收替代"
 
     raw_d = str(item.get("d") or "").strip()
     trade_date = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 and raw_d.isdigit() else "N/A"
@@ -209,6 +267,7 @@ def fetch_twse_fallback(symbol: str, market: str, timeout: float = 10.0) -> Quot
         trade_date=trade_date,
         source="twse-mis",
         timestamp_utc=utc_now_iso(),
+        error=error_msg,
     )
 
 

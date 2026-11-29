@@ -146,6 +146,95 @@ class MarketIntelTests(unittest.TestCase):
             for item in data["technicals"]:
                 self.assertRegex(item["trade_date"], r"^\d{4}-\d{2}-\d{2}$")
 
+    def test_g1_g2_neutral_returns_and_bare_titles_do_not_switch_regime(self):
+        ref_now = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
+        neutral_titles = [
+            "Nvidia returns $10 billion to shareholders",
+            "Tariff refund returns to focus",
+            "ETF returns beat the market",
+            "Nvidia CEO says AI demand remains strong",
+            "台積電董事長出席頒獎典禮",
+            "台積電營收回歸成長軌道",
+            "CFO discusses margin outlook at conference",
+            "執行長看好明年半導體景氣",
+        ]
+        for title in neutral_titles:
+            xml = (
+                "<rss><channel><item>"
+                f"<title>{title} - Reuters</title>"
+                "<link>https://example.com/x</link>"
+                "<pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>"
+                "<source>Reuters</source>"
+                "</item></channel></rss>"
+            )
+            items = parse_google_news_rss(xml, "q", now_utc=ref_now)
+            regime, _, _ = determine_overall_regime([], items)
+            self.assertEqual(regime, "NORMAL", f"Unexpected regime {regime} for: {title}")
+
+    def test_g1_g2_g3_explicit_event_phrases_and_inflections_match(self):
+        self.assertIn("REVERSAL_CATALYST", detect_event_tags("Former founder returns as CEO after board vote"))
+        self.assertIn("REVERSAL_CATALYST", detect_event_tags("US lifts export-control ban on chip sales"))
+        self.assertIn("REVERSAL_CATALYST", detect_event_tags("美方宣布對部分 AI 晶片解禁"))
+        self.assertIn("TYPE_A_GOVERNANCE", detect_event_tags("公司董事長遭撤換引發市場震盪"))
+        self.assertIn("TYPE_A_GOVERNANCE", detect_event_tags("Board suspends CFO amid accounting review"))
+        for headline in [
+            "US weighs export-control rules",
+            "SEC investigating chipmaker",
+            "Company recalls 2 million units",
+            "公司遭檢調搜索約談",
+            "Regulator probes antitrust violations",
+        ]:
+            tags = detect_event_tags(headline)
+            self.assertIn("TYPE_B_FUNDAMENTAL_SHOCK", tags, f"Missing shock tag for: {headline}")
+
+    def test_g4_sort_before_truncate_keeps_tier1_events(self):
+        ref_now = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
+        rows = [(f"market note {i}", "CNBC") for i in range(4)] + [("CEO resigns abruptly", "Reuters")]
+        xml = "<rss><channel>" + "".join(
+            f"<item><title>{t}</title><link>x</link><pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate><source>{s}</source></item>"
+            for t, s in rows
+        ) + "</channel></rss>"
+        got = parse_google_news_rss(xml, "q", max_items=4, now_utc=ref_now)
+        self.assertEqual(len(got), 4)
+        self.assertEqual(got[0].tier, "TIER_1")
+        self.assertIn("TYPE_A_GOVERNANCE", got[0].event_tags)
+
+    def test_g6_missing_latest_close_adds_explicit_warning_in_signals_and_table(self):
+        ts = [1795397400 + 86400 * i for i in range(5)]
+        payload = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {"symbol": "0050.TW", "shortName": "0050", "currency": "TWD", "gmtoffset": 28800},
+                        "timestamp": ts,
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [101.0, 102.0, 103.0, 104.0, None],
+                                    "high": [101.0, 102.0, 103.0, 104.0, None],
+                                    "close": [101.0, 102.0, 103.0, 104.0, None],
+                                    "volume": [1000, 1000, 1000, 1000, None],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        snap = compute_technical_from_yahoo_chart(payload, "etf", "0050.TW")
+        self.assertTrue(any("缺" in s for s in snap.signals))
+        md = render_context_markdown([snap], [], "2026-11-29T00:00:00Z")
+        self.assertIn("缺", md)
+
+    def test_g8_public_rubric_and_dashboard_contain_no_action_directives(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        rubric = (repo_root / "framework" / "SCORING_RUBRIC.md").read_text(encoding="utf-8")
+        for forbidden in ("行動指令", "試單", "分批建倉", "禁止建倉", "直接淘汰"):
+            self.assertNotIn(forbidden, rubric)
+        dash = (repo_root / "dashboard" / "index.html").read_text(encoding="utf-8")
+        for forbidden in ("行動指令", "試單", "分批建倉", "禁止建倉", "最終建議行動"):
+            self.assertNotIn(forbidden, dash)
+
 
 if __name__ == "__main__":
     unittest.main()

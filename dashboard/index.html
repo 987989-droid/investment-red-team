@@ -550,9 +550,9 @@
             <div>
               <label class="field" for="stage">審計階段</label>
               <select id="stage">
-                <option value="建倉前審查">建倉前審查</option>
+                <option value="初次論點審查">初次論點審查</option>
                 <option value="財報／重大事件複查">財報／重大事件複查</option>
-                <option value="減碼／退出檢視">減碼／退出檢視</option>
+                <option value="週期風險覆核">週期風險覆核</option>
               </select>
             </div>
           </div>
@@ -563,28 +563,28 @@
         <div class="card">
           <div class="card-header">
             <h2>2. 六維度紅隊壓力評分（0–100）</h2>
-            <span class="badge">任一維度 &lt; 35 觸發一票否決</span>
+            <span class="badge">任一維度 &lt; 35 觸發高風險覆寫</span>
           </div>
           <div id="axesContainer"></div>
         </div>
 
         <div class="card">
           <div class="card-header">
-            <h2>3. 一票否決條款（Hard Veto Check）</h2>
-            <span class="badge">命中任一項即強制評級 D</span>
+            <h2>3. 高風險紅旗覆寫檢查（Critical Risk Override）</h2>
+            <span class="badge">命中任一項即覆寫為風險等級 D</span>
           </div>
           <div class="check-list" id="vetoContainer">
             <label class="check-item">
               <input type="checkbox" class="veto-box" data-veto="財務誠信紅旗（財報重編／異常關聯交易／團隊挪用資金）" />
-              <span>存在<strong>財務或治理誠信紅旗</strong>（非無保留意見、大額關聯方異常資金流或團隊無預警倒貨）</span>
+              <span>存在<strong>財務或治理誠信紅旗</strong>（非無保留意見、大額關聯方異常資金流或團隊異常資金動向）</span>
             </label>
             <label class="check-item">
-              <input type="checkbox" class="veto-box" data-veto="無法提出明確 Kill-Switch 認錯條件" />
-              <span>目前<strong>寫不出至少 2 條可量化 Kill-Switch</strong>（偏向信仰而非可驗證論點）</span>
+              <input type="checkbox" class="veto-box" data-veto="無法提出明確 Kill-Switch 失效條件" />
+              <span>目前<strong>寫不出至少 2 條可量化 Kill-Switch</strong>（假設缺乏可證偽性）</span>
             </label>
             <label class="check-item">
-              <input type="checkbox" class="veto-box" data-veto="存在歸零或爆倉風險卻未隔離損失上限" />
-              <span>存在<strong>歸零／下市／合約被駭／高槓桿爆倉</strong>風險且未設定絕對風險隔離</span>
+              <input type="checkbox" class="veto-box" data-veto="存在歸零或極端損失風險卻未標記" />
+              <span>存在<strong>歸零／下市／合約漏洞／高槓桿強制平倉</strong>風險且未於風險清單標記</span>
             </label>
           </div>
         </div>
@@ -606,11 +606,11 @@
         </div>
       </div>
 
-      <!-- Right: Live Verdict, Radar, Position Sizing, Kill-Switch, Markdown -->
+      <!-- Right: Live Risk Summary, Radar, Drawdown Sensitivity, Kill-Switch, Markdown -->
       <div class="sticky-col">
         <div class="card">
           <div class="card-header">
-            <h2>紅隊存活總評（Live Verdict）</h2>
+            <h2>紅隊存活風險總評（Risk Summary）</h2>
             <span class="badge" id="auditDate"></span>
           </div>
 
@@ -620,8 +620,8 @@
               <div class="score-label">加權紅隊存活分數（滿分 100）</div>
             </div>
             <div class="grade-box">
-              <span class="grade-pill grade-B" id="gradePill">B｜有條件通過</span>
-              <div class="score-label" id="gradeAction">允許小倉位試單</div>
+              <span class="grade-pill grade-B" id="gradePill">B｜中等抗壓</span>
+              <div class="score-label" id="gradeAction">存在局部弱項，須持續追蹤領先指標</div>
             </div>
           </div>
 
@@ -635,25 +635,25 @@
 
         <div class="card">
           <div class="card-header">
-            <h2>紀律倉位上限計算器（僅用百分比，零金額個資）</h2>
-            <span class="badge">Risk Budget</span>
+            <h2>回撤敏感度試算（純數學模擬，非配置建議）</h2>
+            <span class="badge">Sensitivity</span>
           </div>
           <div class="sizing-grid">
             <div>
-              <label class="field" for="riskBudget">單筆最大可承受組合虧損 (%)</label>
-              <input id="riskBudget" type="number" min="0.2" max="10" step="0.2" value="1.5" />
+              <label class="field" for="riskBudget">假設研究權重 (%)</label>
+              <input id="riskBudget" type="number" min="0.5" max="100" step="0.5" value="5.0" />
             </div>
             <div>
-              <label class="field" for="stopLoss">論點失效預估最大回撤 (%)</label>
+              <label class="field" for="stopLoss">情境假設回撤幅度 (%)</label>
               <input id="stopLoss" type="number" min="5" max="100" step="1" value="25" />
             </div>
           </div>
           <div class="sizing-result">
             <div>
-              <div style="font-size:13px;font-weight:700;">紅隊閘門後建議上限</div>
-              <div style="font-size:11.5px;color:var(--muted);" id="sizingHint">受評級 B 上限（6%）與風險預算共同約束</div>
+              <div style="font-size:13px;font-weight:700;">情境下對整體組合影響</div>
+              <div style="font-size:11.5px;color:var(--muted);" id="sizingHint">僅為「假設權重 × 假設回撤」之算術結果，不含操作建議</div>
             </div>
-            <div class="sizing-val" id="maxAlloc">6.0%</div>
+            <div class="sizing-val" id="maxAlloc">-1.25%</div>
           </div>
         </div>
 
@@ -791,7 +791,7 @@
       market: "tw",
       ticker: "",
       assetName: "",
-      stage: "建倉前審查",
+      stage: "初次論點審查",
       thesis: "",
       scores: { moat: 70, fin: 72, val: 65, struct: 64, gov: 70, exit: 75 },
       notes: { moat: "", fin: "", val: "", struct: "", gov: "", exit: "" },
@@ -799,7 +799,7 @@
       checkedMarket: {},
       checkedBiases: [false, false, false, false, false, false],
       killSwitches: [...MARKET_CONFIG.tw.defaultKs],
-      riskBudget: 1.5,
+      riskBudget: 5.0,
       stopLoss: 25
     };
 
@@ -946,30 +946,28 @@
         vetoReasons.push(`單一維度崩潰 (< 35 分)：${lowAxes.join("、")}`);
       }
       if (state.killSwitches.length < 2) {
-        vetoReasons.push("Kill-Switch 少於 2 條（建議至少補齊 2 條可量化失效條件）");
+        vetoReasons.push("Kill-Switch 少於 2 條（缺乏可量化失效條件）");
       }
 
       const hardVeto = state.vetos.some(Boolean) || lowAxes.length > 0;
       let grade = "D";
-      let pillText = "D｜紅隊否決";
-      let actionText = "禁止建倉（存在致命破口）";
-      let gradeCap = 0;
+      let pillText = "D｜高風險紅旗";
+      let riskSummary = "論點或風險結構存在重大破口（Critical Risk）";
 
       if (!hardVeto) {
         if (weighted >= 80) {
-          grade = "A"; pillText = "A｜高抗壓通過"; actionText = "可按紀律分批建倉（核心候選）"; gradeCap = 12;
+          grade = "A"; pillText = "A｜高抗壓分層"; riskSummary = "六維度抗壓表現穩健，屬低結構風險分層";
         } else if (weighted >= 65) {
-          grade = "B"; pillText = "B｜有條件通過"; actionText = "允許小倉位試單，盯緊弱項預警"; gradeCap = 6;
+          grade = "B"; pillText = "B｜中等抗壓分層"; riskSummary = "整體結構尚可，存在局部弱項須持續追蹤";
         } else if (weighted >= 50) {
-          grade = "C"; pillText = "C｜警戒觀察"; actionText = "禁止建倉，僅列入觀察名單"; gradeCap = 0;
+          grade = "C"; pillText = "C｜警戒觀察分層"; riskSummary = "多項維度承壓或安全邊際偏低，屬高警戒分層";
         }
       }
 
       const biasHits = state.checkedBiases.filter(Boolean).length;
-      const riskRaw = state.stopLoss > 0 ? (state.riskBudget / state.stopLoss) * 100 : 0;
-      const finalAlloc = gradeCap === 0 ? 0 : Math.min(gradeCap, Math.round(riskRaw * 10) / 10);
+      const impactPct = Math.round(((state.riskBudget * state.stopLoss) / 100) * 100) / 100;
 
-      return { weighted, hardVeto, vetoReasons, grade, pillText, actionText, gradeCap, biasHits, finalAlloc };
+      return { weighted, hardVeto, vetoReasons, grade, pillText, riskSummary, biasHits, impactPct };
     }
 
     function drawRadar() {
@@ -1023,15 +1021,15 @@
       const checks = cfg.checklist.map((t, i) => `- [${flags[i] ? "x" : " "}] ${t}`).join("\n");
       const ksLines = state.killSwitches.length
         ? state.killSwitches.map((k, i) => `${i + 1}. ${k}`).join("\n")
-        : "1. （尚未填寫，請務必補齊至少 2 條）";
+        : "1. （尚未填寫，請補齊至少 2 條可量化失效條件）";
 
       return `# [${cfg.label}紅隊審計] ${sym} ${name}
 
 - **審計日期**：\`${todayISO()}\`
 - **市場類別**：${cfg.label}（\`${cfg.badge}\`）
 - **審計階段**：${state.stage}
-- **紅隊存活分數**：**${ev.weighted} / 100**（評級：**${ev.pillText}**）
-- **紀律倉位上限**：**${ev.finalAlloc.toFixed(1)}%**（單筆風險預算 ${state.riskBudget}% / 失效預估回撤 ${state.stopLoss}%）
+- **紅隊存活分數**：**${ev.weighted} / 100**（風險分層：**${ev.pillText}**）
+- **情境回撤敏感度**：假設權重 ${state.riskBudget}% × 假設回撤 ${state.stopLoss}% = **-${ev.impactPct.toFixed(2)}%**（純數學模擬）
 
 ## 1. 核心論點（Steelman Thesis）
 ${state.thesis.trim() || "（尚未填寫）"}
@@ -1047,10 +1045,10 @@ ${checks}
 ## 4. 不可妥協的 Kill-Switch
 ${ksLines}
 
-## 5. 風控與偏誤檢核
-- **一票否決狀態**：${ev.hardVeto ? "觸發否決 — " + ev.vetoReasons.join("；") : "通過（無命中一票否決）"}
-- **認知偏誤命中數**：${ev.biasHits} / ${BIASES.length}${ev.biasHits >= 3 ? "（⚠️ 觸發 48 小時冷靜期）" : ""}
-- **最終建議行動**：${ev.actionText}
+## 5. 風險分層與偏誤檢核（不含買賣操作建議）
+- **高風險紅旗覆寫**：${ev.hardVeto ? "觸發覆寫 — " + ev.vetoReasons.join("；") : "未觸發"}
+- **認知偏誤命中數**：${ev.biasHits} / ${BIASES.length}${ev.biasHits >= 3 ? "（⚠️ 偏誤檢核命中數偏高，請補充反方證據覆核）" : ""}
+- **風險分層摘要**：${ev.riskSummary}
 `;
     }
 
@@ -1060,14 +1058,14 @@ ${ksLines}
       const pill = $("gradePill");
       pill.textContent = ev.pillText;
       pill.className = `grade-pill grade-${ev.grade}`;
-      $("gradeAction").textContent = ev.actionText;
+      $("gradeAction").textContent = ev.riskSummary;
 
       const vetoAlert = $("vetoAlert");
       if (ev.hardVeto) {
-        vetoAlert.innerHTML = `<strong>⛔ 觸發一票否決：</strong>${ev.vetoReasons.join("；")}`;
+        vetoAlert.innerHTML = `<strong>⛔ 觸發高風險覆寫：</strong>${ev.vetoReasons.join("；")}`;
         vetoAlert.classList.add("show");
       } else if (state.killSwitches.length < 2) {
-        vetoAlert.innerHTML = `<strong>⚠️ 提醒：</strong>建議至少設定 2 條可量化的 Kill-Switch 失效條件。`;
+        vetoAlert.innerHTML = `<strong>⚠️ 提醒：</strong>目前 Kill-Switch 少於 2 條，請補齊可量化之論點失效條件。`;
         vetoAlert.classList.add("show");
       } else {
         vetoAlert.classList.remove("show");
@@ -1076,17 +1074,15 @@ ${ksLines}
       $("biasCount").textContent = `${ev.biasHits} / ${BIASES.length} 命中`;
       const biasAlert = $("biasAlert");
       if (ev.biasHits >= 3) {
-        biasAlert.innerHTML = `<strong>🧊 啟動 48 小時冷靜期：</strong>你勾選了 ${ev.biasHits} 項認知偏誤，建議暫緩下單並尋找反方資料覆核。`;
+        biasAlert.innerHTML = `<strong>🧊 認知偏誤警示：</strong>你勾選了 ${ev.biasHits} 項認知偏誤，屬高偏誤風險狀態，建議補充獨立反方資料覆核。`;
         biasAlert.classList.add("show");
       } else {
         biasAlert.classList.remove("show");
       }
 
-      $("maxAlloc").textContent = `${ev.finalAlloc.toFixed(1)}%`;
-      $("maxAlloc").style.color = ev.finalAlloc > 0 ? "#10b981" : "#f87171";
-      $("sizingHint").textContent = ev.gradeCap === 0
-        ? `目前評級 ${ev.grade} 強制鎖定上限 0%（禁止建倉）`
-        : `評級 ${ev.grade} 上限 ${ev.gradeCap}% 與風險預算推算 ${((state.riskBudget / state.stopLoss) * 100).toFixed(1)}% 取較小值`;
+      $("maxAlloc").textContent = `-${ev.impactPct.toFixed(2)}%`;
+      $("maxAlloc").style.color = ev.impactPct <= 2 ? "#10b981" : ev.impactPct <= 5 ? "#f59e0b" : "#f87171";
+      $("sizingHint").textContent = `假設權重 ${state.riskBudget}% × 假設回撤 ${state.stopLoss}% = 對整體組合影響 -${ev.impactPct.toFixed(2)}%（純算術模擬）`;
 
       drawRadar();
       updateMarkdown(ev);
@@ -1183,7 +1179,7 @@ ${ksLines}
       state.market = "tw";
       state.ticker = "9999";
       state.assetName = "範例精密光電（虛構示範）";
-      state.stage = "建倉前審查";
+      state.stage = "初次論點審查";
       state.thesis = "高速光通訊升級週期帶動高毛利模組放量，預期未來 6 季毛利率由 28% 擴張至 34%，但需嚴防大客戶資本支出遞延與高檔籌碼反轉。";
       state.scores = { moat: 72, fin: 78, val: 42, struct: 48, gov: 75, exit: 85 };
       state.notes = {
@@ -1224,7 +1220,7 @@ ${ksLines}
       });
       $("ticker").value = state.ticker || "";
       $("assetName").value = state.assetName || "";
-      $("stage").value = state.stage || "建倉前審查";
+      $("stage").value = state.stage || "初次論點審查";
       $("thesis").value = state.thesis || "";
       $("riskBudget").value = state.riskBudget;
       $("stopLoss").value = state.stopLoss;

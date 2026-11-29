@@ -1,11 +1,20 @@
 /**
  * Investment Red-Team v2 — Google Apps Script 可信新聞突發事件監控小程式（完全免費）
  *
- * 嚴格規則：
+ * 與 cli/market_intel.py 完全對齊之規則（G1–G4 & G9）：
  * 1. 新聞限 3 天內（MAX_AGE_DAYS = 3），逾時或無日期直接忽略。
  * 2. 只比對 RSS `<source>` 來源欄（絕不拿新聞標題比對媒體白名單）。
- * 3. 英文關鍵字採用整詞比對（避免 ban 誤判 bank、war 誤判 software）。
- * 4. 僅提供客觀事件與風險摘要，不輸出買賣行動指令。
+ * 3. 關鍵字與片語對齊 G1–G3：
+ *    - G1：僅明確事件反轉片語（returns as CEO、reinstated、解禁、撤銷禁令等）才判反轉，單詞 returns／回歸不觸發。
+ *    - G2：單詞 CEO／董事長／執行長不觸發衝擊，須同時搭配異動動詞（辭職、停職、復職、撤換等）。
+ *    - G3：支援詞形變化與連字號（export-control、investigating、recalls）及檢調／搜索／約談。
+ * 4. G4：先對全部新聞完成過濾與排序（Tier-1 -> 命中事件 -> 最新），最後才截量。
+ * 5. 僅提供客觀事件與風險摘要，不輸出買賣行動指令。
+ *
+ * 測試方法：
+ * - 方式 A（Google Apps Script 編輯器）：上方函式下拉選單選擇 `testRulesLocally` -> 點「執行」，確認日誌輸出全部 PASS。
+ * - 方式 B（本機 Node.js 離線驗證）：
+ *     node -e 'const fs=require("fs"); eval(fs.readFileSync("integrations/google_apps_script_news_watcher.gs","utf8")); testRulesLocally();'
  */
 
 const CONFIG = {
@@ -13,6 +22,7 @@ const CONFIG = {
   INBOX_SUBFOLDER_NAME: "00_Inbox_Context",
   ALERT_EMAIL: "",
   MAX_AGE_DAYS: 3,
+  MAX_ITEMS_PER_QUERY: 6,
 
   WATCHLIST: [
     { query: "NVDA stock", lang: "en", label: "NVDA（AI 龍頭）", spilloverTW: "2330, 2382, 3231, 2317" },
@@ -28,25 +38,150 @@ const CONFIG = {
   ],
   TIER2_SOURCES: [
     "cnbc", "yahoo finance", "marketwatch", "barron's", "barrons", "nikkei",
-    "經濟日報", "工商時報", "鉅亨網", "moneydj", "科技新報"
-  ],
-
-  // 英文將以整詞邊界比對；中文以精確詞組比對
-  SHOCK_KEYWORDS: [
-    "resign", "resigns", "resigned", "resignation", "steps down", "stepped down",
-    "ousted", "reinstated", "returns as ceo", "ceo", "chief executive",
-    "ban", "bans", "banned", "export control", "export controls", "tariff", "tariffs",
-    "sanction", "sanctions", "antitrust", "guidance cut", "order cut", "investigation",
-    "辭職", "請辭", "復職", "回歸", "執行長", "董事長", "換帥",
-    "禁令", "出口管制", "關稅", "砍單", "下修財測", "反壟斷", "調查", "重訊"
+    "經濟日報", "工商時報", "鉅亨網", "cnyes", "moneydj", "科技新報"
   ]
 };
+
+function asciiWordRe_(expr) {
+  return new RegExp(`(?:^|[^A-Za-z0-9])(?:${expr})(?:$|[^A-Za-z0-9])`, "i");
+}
+
+const EN_ROLE =
+  "ceo|cfo|coo|cto|chief[\\s-]+(?:executive|financial|operating|technology)(?:[\\s-]+officer)?" +
+  "|chair(?:man|woman|person)?|president|founder|co[\\s-]?founder|director|executive|leadership|board";
+const EN_TRANSITION =
+  "resign(?:s|ed|ing|ation)?|step(?:s|ped|ping)?[\\s-]+down|oust(?:s|ed|ing|er)?" +
+  "|fire(?:s|d|ing)?|dismiss(?:es|ed|ing|al)?|suspend(?:s|ed|ing|sion)?" +
+  "|remov(?:e|es|ed|ing|al)|replac(?:e|es|ed|ing|ement)|depart(?:s|ed|ing|ure)?" +
+  "|exit(?:s|ed|ing)?|reinstat(?:e|es|ed|ing|ement)|shake[\\s-]?up|overhaul" +
+  "|succession|successor|turmoil|drama|infighting|proxy[\\s-]+fight";
+const EN_WORD_GAP = "(?:\\s+[a-z0-9'$&.-]+){0,4}\\s+";
+const ZH_ROLE = "(?:執行長|董事長|副董事長|總經理|財務長|創辦人|董事會|高層|CEO|CFO)";
+const ZH_TRANSITION_UNAMBIGUOUS =
+  "辭職|請辭|閃辭|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任";
+
+const EVENT_PATTERNS = {
+  TYPE_A_GOVERNANCE: [
+    asciiWordRe_("resign(?:s|ed|ing|ations?)|step(?:s|ped|ping)?[\\s-]+down|oust(?:s|ed|ing|er)?|reinstat(?:e|es|ed|ing|ement)|proxy[\\s-]+fight|boardroom[\\s-]+battle"),
+    asciiWordRe_(`(?:${EN_ROLE})${EN_WORD_GAP}(?:${EN_TRANSITION})`),
+    asciiWordRe_(`(?:${EN_TRANSITION})${EN_WORD_GAP}(?:${EN_ROLE})`),
+    asciiWordRe_(`(?:${EN_ROLE})\\s+return(?:s|ed|ing)?\\s+(?:as\\s+(?:${EN_ROLE})|to\\s+(?:helm|lead|office|role|board|post)|after\\b)`),
+    asciiWordRe_(`return(?:s|ed|ing)?\\s+as\\s+(?:${EN_ROLE})`),
+    new RegExp(`(?:${ZH_TRANSITION_UNAMBIGUOUS})`),
+    new RegExp(`${ZH_ROLE}[^，。；\\n]{0,4}(?:回歸|重掌)`)
+  ],
+  TYPE_B_FUNDAMENTAL_SHOCK: [
+    asciiWordRe_("ban(?:s|ned|ning)?"),
+    asciiWordRe_("export[\\s-]+control(?:s|led|ling)?"),
+    asciiWordRe_("sanction(?:s|ed|ing)?"),
+    asciiWordRe_("anti[\\s-]?trust"),
+    asciiWordRe_("investigat(?:e|es|ed|ing|ion|ions)"),
+    asciiWordRe_("(?:sec|doj|ftc|regulator(?:s|y)?|antitrust|criminal|fraud|federal|government|authorities|us|eu|china)\\s+prob(?:e|es|ed|ing)"),
+    asciiWordRe_("prob(?:e|es|ed|ing)\\s+(?:into|over)"),
+    asciiWordRe_("subpoena(?:s|ed|ing)?|indict(?:s|ed|ing|ment|ments)?"),
+    asciiWordRe_("guidance[\\s-]+cut(?:s)?|order[\\s-]+cut(?:s)?"),
+    asciiWordRe_("(?:cut|cuts|cutting|slash|slashes|slashed|slashing|lower|lowers|lowered|lowering|trim|trims|trimmed|trimming)(?:\\s+[a-z0-9'-]+){0,2}\\s+(?:guidance|outlook|forecast|forecasts|orders?)"),
+    asciiWordRe_("recall(?:s|ed|ing)?"),
+    asciiWordRe_("layoff(?:s)?|lay[\\s-]+off(?:s)?|laid[\\s-]+off"),
+    asciiWordRe_("debt[\\s-]+default|bond[\\s-]+default|bankrupt(?:cy)?|insolven(?:cy|t)|delist(?:s|ed|ing)?"),
+    /禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|調查|召回|檢調|搜索|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員/
+  ],
+  TYPE_C_MACRO_TARIFF: [
+    asciiWordRe_("tariff(?:s)?"),
+    asciiWordRe_("trade[\\s-]+war(?:s)?|war(?:s)?"),
+    asciiWordRe_("fed[\\s-]+rate(?:s)?|rate[\\s-]+hike(?:s)?|rate[\\s-]+cut(?:s)?"),
+    asciiWordRe_("recession(?:s|ary)?|geopolitical"),
+    asciiWordRe_("currency[\\s-]+(?:crisis|crash|shock|plunge|devaluation)"),
+    /關稅|貿易戰|升息|降息|地緣政治|景氣衰退|經濟衰退|匯損/
+  ],
+  REVERSAL_CATALYST: [
+    asciiWordRe_(`return(?:s|ed|ing)?\\s+as\\s+(?:${EN_ROLE})`),
+    asciiWordRe_(`back\\s+as\\s+(?:${EN_ROLE})`),
+    asciiWordRe_(`(?:${EN_ROLE})\\s+return(?:s|ed|ing)?\\s+(?:to\\s+(?:helm|lead|office|role|board|post)|after\\b)`),
+    asciiWordRe_("reinstat(?:e|es|ed|ing|ement)"),
+    asciiWordRe_("(?:ban(?:s)?|export[\\s-]+control(?:s)?|sanction(?:s)?|tariff(?:s)?|restriction(?:s)?)(?:\\s+[a-z0-9'-]+){0,2}\\s+(?:lifted|eased|revoked|dropped|waived|removed|suspended|reversed)"),
+    asciiWordRe_("(?:lift|lifts|lifted|lifting|ease|eases|eased|easing|revoke|revokes|revoked|revoking|drop|drops|dropped|waive|waives|waived|remove|removes|removed|suspend|suspends|suspended|reverse|reverses|reversed)(?:\\s+[a-z0-9'-]+){0,3}\\s+(?:ban(?:s)?|export[\\s-]+control(?:s)?|sanction(?:s)?|tariff(?:s)?|restriction(?:s)?)"),
+    asciiWordRe_("(?:investigation|probe|antitrust\\s+(?:case|suit|lawsuit|probe|investigation)|lawsuit)(?:\\s+[a-z0-9'-]+){0,2}\\s+(?:dropped|dismissed|closed|settled|ended)"),
+    asciiWordRe_("(?:drop|drops|dropped|dismiss|dismisses|dismissed|close|closes|closed|end|ends|ended|settle|settles|settled)(?:\\s+[a-z0-9'-]+){0,2}\\s+(?:investigation|probe|antitrust\\s+(?:case|suit|lawsuit|probe|investigation)|lawsuit)"),
+    new RegExp(`復職|官復原職|重掌|回任(?:執行長|董事長|副董事長|總經理|CEO)|${ZH_ROLE}[^，。；\\n]{0,4}(?:回歸|回任|復職)`),
+    /解禁|撤銷禁令|解除(?:禁令|管制|制裁|出口管制)|豁免關稅|取消關稅|暫緩關稅/
+  ]
+};
+
+function matchesWholeWord_(text, term) {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const isAscii = /^[\x00-\x7F]+$/.test(term);
+  const re = isAscii
+    ? new RegExp(`(?:^|[^A-Za-z0-9])${escaped}(?:$|[^A-Za-z0-9])`, "i")
+    : new RegExp(escaped, "i");
+  return re.test(text);
+}
+
+function classifyTier_(sourceOnly) {
+  if (!sourceOnly) return null;
+  const cleaned = String(sourceOnly).trim();
+  if (!cleaned) return null;
+  if (CONFIG.TIER1_SOURCES.some(s => matchesWholeWord_(cleaned, s))) return "TIER_1";
+  if (CONFIG.TIER2_SOURCES.some(s => matchesWholeWord_(cleaned, s))) return "TIER_2";
+  return null;
+}
+
+function detectEventTags_(headline) {
+  const tags = [];
+  Object.keys(EVENT_PATTERNS).forEach(tag => {
+    if (EVENT_PATTERNS[tag].some(re => re.test(headline))) {
+      tags.push(tag);
+    }
+  });
+  return tags;
+}
+
+function filterAndRankItems_(rssItems, nowMs, maxItems) {
+  const cutoffMs = nowMs - CONFIG.MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  const filtered = [];
+
+  rssItems.forEach(news => {
+    const pubMs = Date.parse(news.pubDate);
+    if (isNaN(pubMs) || pubMs < cutoffMs || pubMs > nowMs + 24 * 60 * 60 * 1000) return;
+
+    const tier = classifyTier_(news.source);
+    if (!tier) return;
+
+    let cleanTitle = news.title || "";
+    const suffix = " - " + news.source;
+    if (news.source && cleanTitle.endsWith(suffix)) {
+      cleanTitle = cleanTitle.slice(0, -suffix.length).trim();
+    }
+    const eventTags = detectEventTags_(cleanTitle);
+    filtered.push({
+      tier: tier,
+      title: news.title,
+      source: news.source,
+      pubMs: pubMs,
+      pubDate: new Date(pubMs).toISOString(),
+      link: news.link,
+      eventTags: eventTags
+    });
+  });
+
+  // G4: 全部過濾完、排序後才截量（Tier-1 -> 命中事件 -> 最新）
+  filtered.sort((a, b) => {
+    const tA = a.tier === "TIER_1" ? 0 : 1;
+    const tB = b.tier === "TIER_1" ? 0 : 1;
+    if (tA !== tB) return tA - tB;
+    const eA = a.eventTags.length > 0 ? 0 : 1;
+    const eB = b.eventTags.length > 0 ? 0 : 1;
+    if (eA !== eB) return eA - eB;
+    return b.pubMs - a.pubMs;
+  });
+
+  return filtered.slice(0, maxItems);
+}
 
 function runTrustedNewsWatcher() {
   const props = PropertiesService.getScriptProperties();
   const seenMap = JSON.parse(props.getProperty("SEEN_NEWS_KEYS") || "{}");
   const now = new Date();
-  const cutoffMs = now.getTime() - CONFIG.MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
   const nowStr = Utilities.formatDate(now, "Asia/Taipei", "yyyy-MM-dd HH:mm");
   const todayStr = Utilities.formatDate(now, "Asia/Taipei", "yyyy-MM-dd");
 
@@ -55,43 +190,22 @@ function runTrustedNewsWatcher() {
 
   CONFIG.WATCHLIST.forEach(item => {
     const rssItems = fetchGoogleNewsRss_(item.query, item.lang);
-    rssItems.forEach(news => {
-      // 1. 限 3 天內
-      const pubMs = Date.parse(news.pubDate);
-      if (isNaN(pubMs) || pubMs < cutoffMs || pubMs > now.getTime() + 24 * 60 * 60 * 1000) {
-        return;
-      }
-
-      // 2. 僅比對 <source> 來源欄
-      const tier = classifyTier_(news.source);
-      if (!tier) return;
-
-      // 3. 移除尾端 " - <Source>" 後再做整詞關鍵字比對
-      let cleanTitle = news.title;
-      const suffix = " - " + news.source;
-      if (news.source && cleanTitle.endsWith(suffix)) {
-        cleanTitle = cleanTitle.slice(0, -suffix.length).trim();
-      }
-      const matchedKeywords = findShockKeywords_(cleanTitle);
-
-      const dedupeKey = Utilities.base64EncodeWebSafe(news.title.slice(0, 80));
+    const ranked = filterAndRankItems_(rssItems, now.getTime(), CONFIG.MAX_ITEMS_PER_QUERY);
+    ranked.forEach(rec => {
+      const dedupeKey = Utilities.base64EncodeWebSafe(rec.title.slice(0, 80));
       const isNew = !seenMap[dedupeKey];
+      const hasHighImpact = rec.eventTags.some(t =>
+        t === "TYPE_A_GOVERNANCE" || t === "TYPE_B_FUNDAMENTAL_SHOCK" || t === "REVERSAL_CATALYST"
+      );
 
-      const record = {
+      const enriched = Object.assign({}, rec, {
         label: item.label,
         spilloverTW: item.spilloverTW,
-        tier: tier,
-        title: news.title,
-        source: news.source,
-        pubDate: new Date(pubMs).toISOString(),
-        link: news.link,
-        keywords: matchedKeywords,
         isNew: isNew
-      };
-
-      allTrusted.push(record);
-      if (isNew && matchedKeywords.length > 0) {
-        shockAlerts.push(record);
+      });
+      allTrusted.push(enriched);
+      if (isNew && hasHighImpact) {
+        shockAlerts.push(enriched);
         seenMap[dedupeKey] = todayStr;
       }
     });
@@ -124,8 +238,8 @@ function fetchGoogleNewsRss_(query, lang) {
   const channel = doc.getRootElement().getChild("channel");
   if (!channel) return [];
 
-  const entries = channel.getChildren("item").slice(0, 15);
-  return entries.map(el => {
+  // 讀取全部 item，交由 filterAndRankItems_ 排序後再截量（G4）
+  return channel.getChildren("item").map(el => {
     const title = (el.getChildText("title") || "").trim();
     const link = (el.getChildText("link") || "").trim();
     const pubDate = (el.getChildText("pubDate") || "").trim();
@@ -133,26 +247,6 @@ function fetchGoogleNewsRss_(query, lang) {
     const source = sourceEl ? (sourceEl.getText() || "").trim() : "";
     return { title, link, pubDate, source };
   });
-}
-
-function matchesWholeWord_(text, term) {
-  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const isAscii = /^[\x00-\x7F]+$/.test(term);
-  const re = isAscii
-    ? new RegExp(`(^|[^A-Za-z0-9])${escaped}($|[^A-Za-z0-9])`, "i")
-    : new RegExp(escaped, "i");
-  return re.test(text);
-}
-
-function classifyTier_(sourceOnly) {
-  if (!sourceOnly) return null;
-  if (CONFIG.TIER1_SOURCES.some(s => matchesWholeWord_(sourceOnly, s))) return "TIER_1";
-  if (CONFIG.TIER2_SOURCES.some(s => matchesWholeWord_(sourceOnly, s))) return "TIER_2";
-  return null;
-}
-
-function findShockKeywords_(headline) {
-  return CONFIG.SHOCK_KEYWORDS.filter(kw => matchesWholeWord_(headline, kw));
 }
 
 function getOrCreateFolder_(parent, name) {
@@ -168,18 +262,18 @@ function writeBriefToDrive_(todayStr, nowStr, allTrusted, shockAlerts) {
   const lines = [
     `# 近 ${CONFIG.MAX_AGE_DAYS} 日可信新聞事件雷達（更新時間：${nowStr} 台北時間）`,
     "",
-    `- **高衝擊事件數**：${shockAlerts.length} 筆`,
-    `- **近 3 日可信來源新聞總數**：${allTrusted.length} 筆（僅比對來源欄 Tier-1 / Tier-2，關鍵字整詞比對）`,
+    `- **高衝擊／反轉事件數**：${shockAlerts.length} 筆`,
+    `- **近 3 日可信來源新聞總數**：${allTrusted.length} 筆（僅比對來源欄 Tier-1 / Tier-2，排序後截量）`,
     "",
-    "## 高衝擊事件摘要（供 Gemini Pro #1 進行事件定性）"
+    "## 高衝擊與反轉事件摘要（供 Gemini Pro #1 進行事件定性）"
   ];
 
   if (shockAlerts.length === 0) {
-    lines.push("- 近 3 天內無新增高衝擊關鍵字新聞。");
+    lines.push("- 近 3 天內無新增高衝擊事件新聞。");
   } else {
     shockAlerts.forEach((a, i) => {
       lines.push(`${i + 1}. **[${a.tier}] [${a.label}]** ${a.title}`);
-      lines.push(`   - 命中關鍵字：\`${a.keywords.join(", ")}\` ｜ 台股連動清單：\`${a.spilloverTW}\``);
+      lines.push(`   - 事件標籤：\`${a.eventTags.join(", ")}\` ｜ 台股連動清單：\`${a.spilloverTW}\``);
       lines.push(`   - 來源：\`${a.source}\` ｜ 發布時間（UTC）：\`${a.pubDate}\` ｜ 連結：${a.link}`);
     });
   }
@@ -202,19 +296,69 @@ function sendShockEmail_(nowStr, shockAlerts) {
   const recipient = CONFIG.ALERT_EMAIL || Session.getActiveUser().getEmail();
   if (!recipient) return;
 
-  const subject = `[Red-Team 事件雷達] 近 3 日偵測到 ${shockAlerts.length} 則可信高衝擊新聞（${nowStr}）`;
+  const subject = `[Red-Team 事件雷達] 近 3 日偵測到 ${shockAlerts.length} 則可信重大事件新聞（${nowStr}）`;
   const bodyLines = [
-    `Investment Red-Team 可信新聞雷達偵測到高衝擊事件（${nowStr}，限 3 天內且僅比對來源欄）：`,
+    `Investment Red-Team 可信新聞雷達偵測到重大事件（${nowStr}，限 3 天內且僅比對來源欄）：`,
     "（僅供客觀事件追蹤與風險覆核，不含買賣操作指令）",
     ""
   ];
   shockAlerts.forEach((a, idx) => {
     bodyLines.push(`${idx + 1}. [${a.tier}] ${a.label}：${a.title}`);
-    bodyLines.push(`   關鍵字：${a.keywords.join(", ")} ｜ 台股供應鏈關聯：${a.spilloverTW}`);
+    bodyLines.push(`   事件標籤：${a.eventTags.join(", ")} ｜ 台股供應鏈關聯：${a.spilloverTW}`);
     bodyLines.push(`   來源：${a.source} ｜ 發布時間：${a.pubDate}`);
     bodyLines.push(`   連結：${a.link}`, "");
   });
   bodyLines.push("完整檔案已同步至 Google 雲端硬碟：Investment-Red-Team-Hub / 00_Inbox_Context");
 
   GmailApp.sendEmail(recipient, subject, bodyLines.join("\n"));
+}
+
+/**
+ * 離線自測函式（可在 Google Apps Script 編輯器直接執行，或以 Node.js 執行）
+ */
+function testRulesLocally() {
+  const log = typeof Logger !== "undefined" && Logger.log ? (m) => Logger.log(m) : (m) => console.log(m);
+  const nowMs = Date.parse("2026-11-29T12:00:00Z");
+  const freshDate = "Fri, 27 Nov 2026 08:00:00 GMT";
+  const staleDate = "Mon, 20 Jul 2026 08:00:00 GMT";
+
+  const cases = [
+    ["R1 bank/software 不誤判", detectEventTags_("Bank software").length === 0],
+    ["R2 標題含媒體名不升級", classifyTier_("CMoney") === null],
+    ["G1 returns to shareholders 不判反轉", !detectEventTags_("Nvidia returns $10 billion to shareholders").includes("REVERSAL_CATALYST")],
+    ["G1 營收回歸成長軌道 不判反轉", !detectEventTags_("台積電營收回歸成長軌道").includes("REVERSAL_CATALYST")],
+    ["G1 returns as CEO 判反轉", detectEventTags_("Founder returns as CEO after board vote").includes("REVERSAL_CATALYST")],
+    ["G1 解禁 判反轉", detectEventTags_("美方宣布對部分晶片解禁").includes("REVERSAL_CATALYST")],
+    ["G2 CEO says 中性不判衝擊", detectEventTags_("Nvidia CEO says AI demand remains strong").length === 0],
+    ["G2 董事長出席頒獎典禮 不判衝擊", detectEventTags_("台積電董事長出席頒獎典禮").length === 0],
+    ["G2 董事長遭撤換 判治理衝擊", detectEventTags_("公司董事長遭撤換引發震盪").includes("TYPE_A_GOVERNANCE")],
+    ["G3 export-control 命中", detectEventTags_("US weighs export-control rules").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3 investigating 命中", detectEventTags_("SEC investigating chipmaker").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3 recalls 命中", detectEventTags_("Company recalls 2 million units").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3 檢調搜索約談 命中", detectEventTags_("公司遭檢調搜索約談").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
+  ];
+
+  const ranked = filterAndRankItems_(
+    [
+      { title: "market note 1", source: "CNBC", pubDate: freshDate, link: "x" },
+      { title: "market note 2", source: "CNBC", pubDate: freshDate, link: "x" },
+      { title: "market note 3", source: "CNBC", pubDate: freshDate, link: "x" },
+      { title: "market note 4", source: "CNBC", pubDate: freshDate, link: "x" },
+      { title: "CEO resigns", source: "Reuters", pubDate: freshDate, link: "x" },
+      { title: "CEO resigns old", source: "Reuters", pubDate: staleDate, link: "x" }
+    ],
+    nowMs,
+    4
+  );
+  cases.push(["G4 先排序後截量且剔除逾3天", ranked.length === 4 && ranked[0].tier === "TIER_1" && ranked.every(x => x.title !== "CEO resigns old")]);
+
+  let passed = 0;
+  cases.forEach(([name, ok]) => {
+    if (ok) passed += 1;
+    log(`${ok ? "PASS" : "FAIL"} ${name}`);
+  });
+  log(`== GAS Self-Test: ${passed}/${cases.length} PASS`);
+  if (passed !== cases.length) {
+    throw new Error(`GAS self-test failed: ${passed}/${cases.length}`);
+  }
 }
