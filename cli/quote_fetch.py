@@ -3,6 +3,7 @@
 
 Supports Taiwan stocks (tw), US stocks (us), ETFs (etf), and Crypto (crypto)
 using Python standard library only (zero external packages, no API keys needed).
+Every quote explicitly records its exchange/market trading date (`trade_date`).
 """
 
 from __future__ import annotations
@@ -12,14 +13,13 @@ import csv
 import io
 import json
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional, Sequence
 
-USER_AGENT = "investment-red-team-cli/0.1 (+https://github.com/987989-droid/investment-red-team)"
+USER_AGENT = "investment-red-team-cli/0.2 (+https://github.com/987989-droid/investment-red-team)"
 
 CRYPTO_ALIASES = {
     "btc": "bitcoin",
@@ -60,6 +60,7 @@ class QuoteResult:
     price: Optional[float]
     change_pct: Optional[float]
     currency: str
+    trade_date: str
     source: str
     timestamp_utc: str
     error: Optional[str] = None
@@ -67,6 +68,14 @@ class QuoteResult:
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def unix_ts_to_trade_date(ts: Optional[object], gmtoffset: Optional[object] = 0) -> str:
+    if not isinstance(ts, (int, float)) or ts <= 0:
+        return "N/A"
+    offset_sec = int(gmtoffset) if isinstance(gmtoffset, (int, float)) else 0
+    tz = timezone(timedelta(seconds=offset_sec))
+    return datetime.fromtimestamp(float(ts), tz=tz).strftime("%Y-%m-%d")
 
 
 def parse_symbol_list(values: Optional[Sequence[str]]) -> List[str]:
@@ -127,17 +136,26 @@ def parse_yahoo_chart_payload(payload: dict, market: str, fallback_symbol: str) 
             price=None,
             change_pct=None,
             currency="N/A",
+            trade_date="N/A",
             source="yahoo-chart",
             timestamp_utc=utc_now_iso(),
             error=err,
         )
 
-    meta = results[0].get("meta") or {}
+    res0 = results[0]
+    meta = res0.get("meta") or {}
     price = meta.get("regularMarketPrice")
     prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
     change_pct: Optional[float] = None
     if isinstance(price, (int, float)) and isinstance(prev_close, (int, float)) and prev_close:
         change_pct = round(((price - prev_close) / prev_close) * 100.0, 2)
+
+    raw_ts = meta.get("regularMarketTime")
+    if not isinstance(raw_ts, (int, float)):
+        timestamps = res0.get("timestamp") or []
+        valid_ts = [t for t in timestamps if isinstance(t, (int, float))]
+        raw_ts = valid_ts[-1] if valid_ts else None
+    trade_date = unix_ts_to_trade_date(raw_ts, meta.get("gmtoffset", 0))
 
     return QuoteResult(
         market=market,
@@ -146,6 +164,7 @@ def parse_yahoo_chart_payload(payload: dict, market: str, fallback_symbol: str) 
         price=round(float(price), 4) if isinstance(price, (int, float)) else None,
         change_pct=change_pct,
         currency=str(meta.get("currency") or "USD"),
+        trade_date=trade_date,
         source="yahoo-chart",
         timestamp_utc=utc_now_iso(),
     )
@@ -176,6 +195,10 @@ def fetch_twse_fallback(symbol: str, market: str, timeout: float = 10.0) -> Quot
     change_pct = None
     if price is not None and prev_close:
         change_pct = round(((price - prev_close) / prev_close) * 100.0, 2)
+
+    raw_d = str(item.get("d") or "").strip()
+    trade_date = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 and raw_d.isdigit() else "N/A"
+
     return QuoteResult(
         market=market,
         symbol=symbol,
@@ -183,6 +206,7 @@ def fetch_twse_fallback(symbol: str, market: str, timeout: float = 10.0) -> Quot
         price=round(price, 4) if price is not None else None,
         change_pct=change_pct,
         currency="TWD",
+        trade_date=trade_date,
         source="twse-mis",
         timestamp_utc=utc_now_iso(),
     )
@@ -199,6 +223,8 @@ def fetch_stooq_fallback(symbol: str, market: str, timeout: float = 10.0) -> Quo
     close_val = float(row["Close"])
     open_val = float(row["Open"]) if row.get("Open") and row["Open"] != "N/D" else None
     change_pct = round(((close_val - open_val) / open_val) * 100.0, 2) if open_val else None
+    raw_date = str(row.get("Date") or "").strip()
+    trade_date = raw_date if raw_date and raw_date != "N/D" else "N/A"
     return QuoteResult(
         market=market,
         symbol=symbol.upper(),
@@ -206,6 +232,7 @@ def fetch_stooq_fallback(symbol: str, market: str, timeout: float = 10.0) -> Quo
         price=round(close_val, 4),
         change_pct=change_pct,
         currency="USD",
+        trade_date=trade_date,
         source="stooq",
         timestamp_utc=utc_now_iso(),
     )
@@ -218,15 +245,18 @@ def fetch_crypto_quotes(raw_ids: Sequence[str], timeout: float = 10.0) -> List[Q
     joined = urllib.parse.quote(",".join(ids))
     url = (
         f"https://api.coingecko.com/api/v3/simple/price"
-        f"?ids={joined}&vs_currencies=usd&include_24hr_change=true"
+        f"?ids={joined}&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true"
     )
     results: List[QuoteResult] = []
     try:
         payload = http_get_json(url, timeout=timeout)
+        now_iso = utc_now_iso()
         for cid in ids:
             entry = payload.get(cid)
             if isinstance(entry, dict) and "usd" in entry:
                 chg = entry.get("usd_24h_change")
+                updated_ts = entry.get("last_updated_at")
+                t_date = unix_ts_to_trade_date(updated_ts, 0) if updated_ts else now_iso[:10]
                 results.append(
                     QuoteResult(
                         market="crypto",
@@ -235,8 +265,9 @@ def fetch_crypto_quotes(raw_ids: Sequence[str], timeout: float = 10.0) -> List[Q
                         price=round(float(entry["usd"]), 6),
                         change_pct=round(float(chg), 2) if isinstance(chg, (int, float)) else None,
                         currency="USD",
+                        trade_date=t_date,
                         source="coingecko",
-                        timestamp_utc=utc_now_iso(),
+                        timestamp_utc=now_iso,
                     )
                 )
             else:
@@ -249,10 +280,13 @@ def fetch_crypto_quotes(raw_ids: Sequence[str], timeout: float = 10.0) -> List[Q
 def _fetch_binance_fallback(cid: str, timeout: float = 10.0) -> QuoteResult:
     pair = BINANCE_SYMBOLS.get(cid, f"{cid.upper()}USDT")
     url = f"https://api.binance.com/api/v3/ticker/24hr?symbol={urllib.parse.quote(pair)}"
+    now_iso = utc_now_iso()
     try:
         payload = http_get_json(url, timeout=timeout)
         price = float(payload["lastPrice"])
         chg = float(payload["priceChangePercent"])
+        close_ms = payload.get("closeTime")
+        t_date = unix_ts_to_trade_date(float(close_ms) / 1000.0, 0) if isinstance(close_ms, (int, float)) else now_iso[:10]
         return QuoteResult(
             market="crypto",
             symbol=cid.upper(),
@@ -260,8 +294,9 @@ def _fetch_binance_fallback(cid: str, timeout: float = 10.0) -> QuoteResult:
             price=round(price, 6),
             change_pct=round(chg, 2),
             currency="USD",
+            trade_date=t_date,
             source="binance",
-            timestamp_utc=utc_now_iso(),
+            timestamp_utc=now_iso,
         )
     except Exception as exc:
         return QuoteResult(
@@ -271,8 +306,9 @@ def _fetch_binance_fallback(cid: str, timeout: float = 10.0) -> QuoteResult:
             price=None,
             change_pct=None,
             currency="USD",
+            trade_date="N/A",
             source="crypto-fallback",
-            timestamp_utc=utc_now_iso(),
+            timestamp_utc=now_iso,
             error=str(exc),
         )
 
@@ -299,6 +335,7 @@ def fetch_equity_quote(symbol: str, market: str, timeout: float = 10.0) -> Quote
             price=None,
             change_pct=None,
             currency="TWD" if symbol.endswith((".TW", ".TWO")) else "USD",
+            trade_date="N/A",
             source="unavailable",
             timestamp_utc=utc_now_iso(),
             error=f"primary={last_err}; fallback={fallback_exc}",
@@ -311,8 +348,9 @@ def generate_mock_quotes(
     etf: Sequence[str],
     crypto: Sequence[str],
 ) -> List[QuoteResult]:
-    """Deterministic offline quote fixtures for testing and demos."""
+    """Deterministic offline quote fixtures with explicit trading dates."""
     now = utc_now_iso()
+    mock_date = now[:10]
     mock_prices = {
         "2330.TW": ("TSMC (Mock)", 980.0, 1.24, "TWD"),
         "2454.TW": ("MediaTek (Mock)", 1280.0, -0.78, "TWD"),
@@ -327,21 +365,21 @@ def generate_mock_quotes(
     for raw in tw:
         sym = normalize_tw_symbol(raw)
         name, price, chg, ccy = mock_prices.get(sym, (f"{sym} (Mock)", 100.0, 0.5, "TWD"))
-        results.append(QuoteResult("tw", sym, name, price, chg, ccy, "mock", now))
+        results.append(QuoteResult("tw", sym, name, price, chg, ccy, mock_date, "mock", now))
     for raw in us:
         sym = raw.strip().upper()
         name, price, chg, ccy = mock_prices.get(sym, (f"{sym} (Mock)", 150.0, 1.1, "USD"))
-        results.append(QuoteResult("us", sym, name, price, chg, ccy, "mock", now))
+        results.append(QuoteResult("us", sym, name, price, chg, ccy, mock_date, "mock", now))
     for raw in etf:
         sym = normalize_etf_symbol(raw)
         default_ccy = "TWD" if sym.endswith((".TW", ".TWO")) else "USD"
         name, price, chg, ccy = mock_prices.get(sym, (f"{sym} (Mock)", 120.0, 0.35, default_ccy))
-        results.append(QuoteResult("etf", sym, name, price, chg, ccy, "mock", now))
+        results.append(QuoteResult("etf", sym, name, price, chg, ccy, mock_date, "mock", now))
     for raw in crypto:
         cid = normalize_crypto_id(raw)
         sym = cid.upper()
         name, price, chg, ccy = mock_prices.get(sym, (f"{cid} (Mock)", 10.25, -2.4, "USD"))
-        results.append(QuoteResult("crypto", sym, name, price, chg, ccy, "mock", now))
+        results.append(QuoteResult("crypto", sym, name, price, chg, ccy, mock_date, "mock", now))
     return results
 
 
@@ -364,11 +402,12 @@ def format_change(change_pct: Optional[float]) -> str:
 
 def render_table(quotes: Iterable[QuoteResult]) -> str:
     rows = list(quotes)
-    headers = ["Market", "Symbol", "Price", "Change", "CCY", "Source", "Status"]
+    headers = ["Market", "Symbol", "Trade Date", "Price", "Change", "CCY", "Source", "Status"]
     data = [
         [
             q.market,
             q.symbol,
+            q.trade_date,
             format_price(q.price),
             format_change(q.change_pct),
             q.currency,
@@ -394,13 +433,13 @@ def render_markdown(quotes: Iterable[QuoteResult]) -> str:
     lines = [
         f"### 公開市場報價快照（UTC: `{ts}`）",
         "",
-        "| Market | Symbol | Name | Price | 24h / 1d Change | Currency | Source |",
-        "| :--- | :--- | :--- | ---: | ---: | :---: | :--- |",
+        "| Market | Symbol | Name | 交易日 | Price | 24h / 1d Change | Currency | Source |",
+        "| :--- | :--- | :--- | :---: | ---: | ---: | :---: | :--- |",
     ]
     for q in rows:
         status = format_price(q.price) if not q.error else f"Error (`{q.error}`)"
         lines.append(
-            f"| `{q.market}` | **{q.symbol}** | {q.name} | {status} | {format_change(q.change_pct)} | {q.currency} | `{q.source}` |"
+            f"| `{q.market}` | **{q.symbol}** | {q.name} | `{q.trade_date}` | {status} | {format_change(q.change_pct)} | {q.currency} | `{q.source}` |"
         )
     return "\n".join(lines)
 
@@ -412,7 +451,7 @@ def render_json(quotes: Iterable[QuoteResult]) -> str:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="irt-quote",
-        description="Fetch public market quotes for Investment Red-Team across TW, US, ETF, and Crypto.",
+        description="Fetch public market quotes with explicit trading dates across TW, US, ETF, and Crypto.",
     )
     parser.add_argument("--tw", action="append", help="Taiwan stock ticker(s), comma-separated (e.g. 2330,2454)")
     parser.add_argument("--us", action="append", help="US stock ticker(s), comma-separated (e.g. NVDA,MSFT)")

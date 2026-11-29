@@ -273,7 +273,7 @@ def render_digest_text(
         for q in quotes:
             price_str = format_price(q.price) if not q.error else f"ERR ({q.error})"
             lines.append(
-                f"  - [{q.market.upper()}] {q.symbol} ({q.name}): {price_str} {q.currency} | {format_change(q.change_pct)}"
+                f"  - [{q.market.upper()}] {q.symbol} ({q.name}) [交易日: {q.trade_date}]: {price_str} {q.currency} | {format_change(q.change_pct)}"
             )
         lines.append("")
 
@@ -326,6 +326,7 @@ def render_digest_html(
             f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;'>{html.escape(q.market.upper())}</td>"
             f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;'>{html.escape(q.symbol)}</td>"
             f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#475569;'>{html.escape(q.name)}</td>"
+            f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:center;font-family:monospace;'>{html.escape(q.trade_date)}</td>"
             f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-family:monospace;'>{price_str} {html.escape(q.currency)}</td>"
             f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-family:monospace;font-weight:700;color:{chg_color};'>{html.escape(format_change(q.change_pct))}</td>"
             f"</tr>"
@@ -341,6 +342,7 @@ def render_digest_html(
               <th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;">市場</th>
               <th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;">代號</th>
               <th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;">名稱</th>
+              <th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;text-align:center;">交易日</th>
               <th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;text-align:right;">最新價格</th>
               <th style="padding:8px 10px;border-bottom:1px solid #cbd5e1;text-align:right;">漲跌幅</th>
             </tr>

@@ -3,32 +3,40 @@
 
 Zero external runtime dependencies (Python stdlib only) and strictly zero PII.
 Generates a unified `00_context_packet.md` (and optional JSON) combining:
-1. Technical indicators (MA20/MA60/MA200, RSI-14, 20D drawdown, Volume Ratio, Gap %)
-2. Trusted-source news filtering (Tier-1 & Tier-2 publishers whitelist)
-3. Automatic Event Shock / Reversal regime classification & dynamic weight recommendation
+1. Technical indicators with explicit trading date (`trade_date`) per symbol
+   (MA20/MA60/MA200, RSI-14, 20D drawdown, Volume Ratio, Gap %)
+2. Trusted-source news filtering:
+   - Strictly within the last 3 days (`max_age_days=3`)
+   - Publisher tier matched ONLY against the RSS `<source>` field (never the headline)
+   - Whole-word boundary matching for English keywords (prevents "war" matching "software", "ban" matching "bank")
+3. Automatic Event Shock / Reversal regime classification & dynamic weight summary
+   (descriptive risk synthesis only — no prescriptive trading action directives).
 """
 
 from __future__ import annotations
 
 import argparse
+import email.utils
 import json
+import re
 import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Pattern, Sequence, Tuple
 
 from cli.quote_fetch import (
     USER_AGENT,
     normalize_etf_symbol,
     normalize_tw_symbol,
     parse_symbol_list,
+    unix_ts_to_trade_date,
 )
 
-# Trusted news publishers whitelist (Tier 1 = wire/official/top tier; Tier 2 = mainstream financial media)
+# Trusted news publishers whitelist (matched ONLY against RSS <source> field)
 TIER1_PUBLISHERS = (
     "reuters",
     "bloomberg",
@@ -48,7 +56,8 @@ TIER1_PUBLISHERS = (
 TIER2_PUBLISHERS = (
     "cnbc",
     "yahoo finance",
-    "barron",
+    "barron's",
+    "barrons",
     "marketwatch",
     "investing.com",
     "nikkei",
@@ -66,17 +75,18 @@ TIER2_PUBLISHERS = (
 # High-impact event shock keywords (Governance / Regulatory / Supply Chain / Guidance)
 SHOCK_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "TYPE_A_GOVERNANCE": (
-        "resign", "resigns", "resignation", "steps down", "ousted", "fired",
-        "returns as ceo", "reinstated", "ceo", "chief executive", "successor",
+        "resign", "resigns", "resigned", "resignation", "steps down", "stepped down",
+        "ousted", "fired", "returns as ceo", "reinstated", "ceo", "chief executive", "successor",
         "辭職", "請辭", "復職", "回歸", "執行長", "董事長", "換帥", "內鬥", "卸任",
     ),
     "TYPE_B_FUNDAMENTAL_SHOCK": (
-        "ban", "export control", "sanction", "antitrust", "investigation", "subpoena",
-        "guidance cut", "slashes outlook", "order cut", "recall", "layoff",
+        "ban", "bans", "banned", "export control", "export controls", "sanction", "sanctions",
+        "antitrust", "investigation", "subpoena", "guidance cut", "slashes outlook",
+        "order cut", "recall", "layoff", "layoffs",
         "禁令", "制裁", "出口管制", "砍單", "下修財測", "反壟斷", "調查", "召回",
     ),
     "TYPE_C_MACRO_TARIFF": (
-        "tariff", "fed rate", "recession", "war", "geopolitical", "currency",
+        "tariff", "tariffs", "fed rate", "recession", "war", "geopolitical", "currency",
         "關稅", "升息", "降息", "匯率", "地緣政治", "景氣衰退",
     ),
     "REVERSAL_CATALYST": (
@@ -86,12 +96,33 @@ SHOCK_KEYWORDS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def _is_ascii_term(term: str) -> bool:
+    return all(ord(ch) < 128 for ch in term)
+
+
+def _compile_whole_word_pattern(term: str) -> Pattern[str]:
+    escaped = re.escape(term)
+    if _is_ascii_term(term):
+        # Strict ASCII word boundaries so "ban" does not match "bank" and "war" does not match "software"
+        return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", re.IGNORECASE)
+    return re.compile(escaped, re.IGNORECASE)
+
+
+TIER1_PATTERNS: Tuple[Pattern[str], ...] = tuple(_compile_whole_word_pattern(p) for p in TIER1_PUBLISHERS)
+TIER2_PATTERNS: Tuple[Pattern[str], ...] = tuple(_compile_whole_word_pattern(p) for p in TIER2_PUBLISHERS)
+SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
+    tag: tuple(_compile_whole_word_pattern(kw) for kw in kws)
+    for tag, kws in SHOCK_KEYWORDS.items()
+}
+
+
 @dataclass
 class TechnicalSnapshot:
     market: str
     symbol: str
     name: str
     currency: str
+    trade_date: str
     close: Optional[float]
     change_1d_pct: Optional[float]
     change_5d_pct: Optional[float]
@@ -119,8 +150,12 @@ class TrustedNewsItem:
     event_tags: List[str] = field(default_factory=list)
 
 
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def compute_sma(values: Sequence[float], period: int) -> Optional[float]:
@@ -165,7 +200,7 @@ def classify_technical_regime(
     if change_1d is not None and change_1d <= -5.0:
         signals.append(f"單日重挫 {change_1d:.2f}%（高波動警示）")
     if change_5d is not None and change_5d <= -10.0:
-        signals.append(f"近 5 日急跌 {change_5d:.2f}%（嚴防事件性殺盤）")
+        signals.append(f"近 5 日急跌 {change_5d:.2f}%（異常賣壓）")
     if drawdown_20d is not None and drawdown_20d <= -15.0:
         signals.append(f"距 20 日高點回撤 {drawdown_20d:.2f}%")
     if change_1d is not None and change_1d >= 5.0 and (vol_ratio or 0) >= 1.4:
@@ -191,7 +226,7 @@ def classify_technical_regime(
     if ma20 is not None and ma60 is not None and close > ma20 > ma60:
         return "UPTREND_HEALTHY", signals or ["多頭排列（站穩月線與季線之上）"]
     if ma60 is not None and close < ma60:
-        return "DOWNTREND_BELOW_MA60", signals or ["位於季線之下（偏弱防守）"]
+        return "DOWNTREND_BELOW_MA60", signals or ["位於季線之下（偏弱區間）"]
     return "CONSOLIDATION", signals or ["區間震盪整理"]
 
 
@@ -202,23 +237,27 @@ def compute_technical_from_yahoo_chart(payload: dict, market: str, fallback_symb
         err = (chart.get("error") or {}).get("description") or "No chart data"
         return TechnicalSnapshot(
             market=market, symbol=fallback_symbol, name=fallback_symbol, currency="N/A",
-            close=None, change_1d_pct=None, change_5d_pct=None, change_20d_pct=None,
+            trade_date="N/A", close=None, change_1d_pct=None, change_5d_pct=None, change_20d_pct=None,
             ma20=None, ma60=None, ma200=None, rsi14=None, drawdown_20d_pct=None,
             volume_ratio_20d=None, gap_pct=None, regime="UNAVAILABLE", error=err,
         )
 
     res = results[0]
     meta = res.get("meta") or {}
+    gmtoffset = meta.get("gmtoffset", 0)
+    timestamps = res.get("timestamp") or []
     quote = ((res.get("indicators") or {}).get("quote") or [{}])[0]
     raw_closes = quote.get("close") or []
     raw_opens = quote.get("open") or []
     raw_highs = quote.get("high") or []
     raw_vols = quote.get("volume") or []
 
-    bars: List[Tuple[float, float, float, float]] = []
-    for o, h, c, v in zip(raw_opens, raw_highs, raw_closes, raw_vols):
+    bars: List[Tuple[Optional[float], float, float, float, float]] = []
+    for idx, (o, h, c, v) in enumerate(zip(raw_opens, raw_highs, raw_closes, raw_vols)):
         if isinstance(c, (int, float)) and c > 0:
+            ts = timestamps[idx] if idx < len(timestamps) and isinstance(timestamps[idx], (int, float)) else None
             bars.append((
+                float(ts) if ts is not None else None,
                 float(o) if isinstance(o, (int, float)) else float(c),
                 float(h) if isinstance(h, (int, float)) else float(c),
                 float(c),
@@ -228,17 +267,20 @@ def compute_technical_from_yahoo_chart(payload: dict, market: str, fallback_symb
     if not bars:
         return TechnicalSnapshot(
             market=market, symbol=fallback_symbol, name=fallback_symbol,
-            currency=str(meta.get("currency") or "USD"), close=None,
+            currency=str(meta.get("currency") or "USD"), trade_date="N/A", close=None,
             change_1d_pct=None, change_5d_pct=None, change_20d_pct=None,
             ma20=None, ma60=None, ma200=None, rsi14=None, drawdown_20d_pct=None,
             volume_ratio_20d=None, gap_pct=None, regime="UNAVAILABLE", error="No valid OHLCV bars",
         )
 
-    closes = [b[2] for b in bars]
-    highs = [b[1] for b in bars]
-    vols = [b[3] for b in bars]
+    closes = [b[3] for b in bars]
+    highs = [b[2] for b in bars]
+    vols = [b[4] for b in bars]
 
-    latest_open, _, latest_close, latest_vol = bars[-1]
+    latest_ts, latest_open, _, latest_close, latest_vol = bars[-1]
+    effective_ts = latest_ts or meta.get("regularMarketTime")
+    trade_date = unix_ts_to_trade_date(effective_ts, gmtoffset)
+
     change_1d = round(((latest_close - closes[-2]) / closes[-2]) * 100.0, 2) if len(closes) >= 2 else None
     change_5d = round(((latest_close - closes[-6]) / closes[-6]) * 100.0, 2) if len(closes) >= 6 else None
     change_20d = round(((latest_close - closes[-21]) / closes[-21]) * 100.0, 2) if len(closes) >= 21 else None
@@ -264,6 +306,7 @@ def compute_technical_from_yahoo_chart(payload: dict, market: str, fallback_symb
         symbol=str(meta.get("symbol") or fallback_symbol),
         name=str(meta.get("shortName") or meta.get("longName") or fallback_symbol),
         currency=str(meta.get("currency") or "USD"),
+        trade_date=trade_date,
         close=round(latest_close, 4),
         change_1d_pct=change_1d,
         change_5d_pct=change_5d,
@@ -292,67 +335,116 @@ def fetch_technical_snapshot(symbol: str, market: str, timeout: float = 10.0) ->
         return TechnicalSnapshot(
             market=market, symbol=symbol, name=symbol,
             currency="TWD" if symbol.endswith((".TW", ".TWO")) else "USD",
-            close=None, change_1d_pct=None, change_5d_pct=None, change_20d_pct=None,
+            trade_date="N/A", close=None, change_1d_pct=None, change_5d_pct=None, change_20d_pct=None,
             ma20=None, ma60=None, ma200=None, rsi14=None, drawdown_20d_pct=None,
             volume_ratio_20d=None, gap_pct=None, regime="UNAVAILABLE", error=str(exc),
         )
 
 
-def classify_publisher_tier(source_name: str, title: str = "") -> Optional[str]:
-    haystack = f"{source_name} {title}".lower()
-    if any(pub in haystack for pub in TIER1_PUBLISHERS):
+def classify_publisher_tier(source_name: str) -> Optional[str]:
+    """Match publisher tier STRICTLY against the source field (never against headline text)."""
+    cleaned = source_name.strip()
+    if not cleaned:
+        return None
+    if any(pat.search(cleaned) for pat in TIER1_PATTERNS):
         return "TIER_1"
-    if any(pub in haystack for pub in TIER2_PUBLISHERS):
+    if any(pat.search(cleaned) for pat in TIER2_PATTERNS):
         return "TIER_2"
     return None
 
 
 def detect_event_tags(text: str) -> List[str]:
-    lower = text.lower()
+    """Match event shock keywords using whole-word boundaries for ASCII terms."""
     tags: List[str] = []
-    for tag, keywords in SHOCK_KEYWORDS.items():
-        if any(kw in lower for kw in keywords):
+    for tag, patterns in SHOCK_PATTERNS.items():
+        if any(pat.search(text) for pat in patterns):
             tags.append(tag)
     return tags
 
 
-def parse_google_news_rss(xml_text: str, query: str, max_items: int = 6) -> List[TrustedNewsItem]:
+def parse_rss_datetime(pub_date: str) -> Optional[datetime]:
+    raw = pub_date.strip()
+    if not raw:
+        return None
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        pass
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def parse_google_news_rss(
+    xml_text: str,
+    query: str,
+    max_items: int = 6,
+    max_age_days: int = 3,
+    now_utc: Optional[datetime] = None,
+) -> List[TrustedNewsItem]:
+    """Parse Google News RSS with strict 3-day recency and source-field-only tier checks."""
+    ref_now = now_utc or utc_now()
+    cutoff = ref_now - timedelta(days=max_age_days)
     root = ET.fromstring(xml_text)
     items: List[TrustedNewsItem] = []
+
     for elem in root.findall("./channel/item"):
         title = (elem.findtext("title") or "").strip()
         link = (elem.findtext("link") or "").strip()
         pub_date = (elem.findtext("pubDate") or "").strip()
+
+        # 1. Enforce recency <= max_age_days (default 3 days)
+        pub_dt = parse_rss_datetime(pub_date)
+        if pub_dt is None or pub_dt < cutoff or pub_dt > ref_now + timedelta(days=1):
+            continue
+
+        # 2. Match ONLY against the RSS <source> element (never title text)
         source_el = elem.find("source")
         source_name = (source_el.text or "").strip() if source_el is not None and source_el.text else ""
-        if not source_name and " - " in title:
-            source_name = title.rsplit(" - ", 1)[-1].strip()
-
-        tier = classify_publisher_tier(source_name, title)
+        tier = classify_publisher_tier(source_name)
         if not tier:
-            continue  # Strictly filter out unverified Tier-3 rumor/social blogs
+            continue
 
-        tags = detect_event_tags(title)
+        # 3. Strip trailing " - <Source>" before whole-word keyword scan so source names don't pollute tags
+        clean_headline = title
+        if source_name and clean_headline.endswith(f" - {source_name}"):
+            clean_headline = clean_headline[: -(len(source_name) + 3)].strip()
+
+        tags = detect_event_tags(clean_headline)
         items.append(
             TrustedNewsItem(
                 query=query,
                 title=title,
-                source=source_name or "Trusted",
+                source=source_name,
                 tier=tier,
-                published=pub_date,
+                published=pub_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 link=link,
                 event_tags=tags,
             )
         )
         if len(items) >= max_items:
             break
-    # Sort Tier-1 + event-tagged news first
+
     items.sort(key=lambda x: (0 if x.tier == "TIER_1" else 1, 0 if x.event_tags else 1))
     return items
 
 
-def fetch_trusted_news(query: str, lang: str = "en", max_items: int = 5, timeout: float = 10.0) -> List[TrustedNewsItem]:
-    encoded_q = urllib.parse.quote(query)
+def fetch_trusted_news(
+    query: str,
+    lang: str = "en",
+    max_items: int = 5,
+    max_age_days: int = 3,
+    timeout: float = 10.0,
+) -> List[TrustedNewsItem]:
+    scoped_query = f"{query} when:{max_age_days}d"
+    encoded_q = urllib.parse.quote(scoped_query)
     if lang == "zh-TW":
         url = f"https://news.google.com/rss/search?q={encoded_q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     else:
@@ -361,7 +453,7 @@ def fetch_trusted_news(query: str, lang: str = "en", max_items: int = 5, timeout
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             xml_text = resp.read().decode("utf-8", errors="replace")
-        return parse_google_news_rss(xml_text, query=query, max_items=max_items)
+        return parse_google_news_rss(xml_text, query=query, max_items=max_items, max_age_days=max_age_days)
     except Exception:
         return []
 
@@ -383,30 +475,32 @@ def determine_overall_regime(
         return (
             "EVENT_REVERSAL",
             {"news_events": 45, "technical_price": 35, "fundamentals_claude": 20, "chips_risk": 0},
-            "偵測到強反轉催化或帶量跳空突破：優先確認反轉消息真實性與右側缺口防守位。",
+            "偵測到反轉催化訊號或帶量跳空突破：系統自動調升新聞事件與技術結構評估權重（僅供客觀風險判讀）。",
         )
     if has_shock_news or has_tech_shock:
         return (
             "EVENT_SHOCK",
             {"news_events": 40, "technical_price": 35, "fundamentals_claude": 15, "chips_risk": 10},
-            "⚠️ 偵測到重大事件衝擊或異常急殺：強制將財報權重壓低至 15%，嚴禁單憑財報佳績左側硬接飛刀！",
+            "偵測到 3 天內可信重大事件衝擊或異常急殺：系統自動將財報評估權重下調至 15%，優先檢視事件性質與量價結構。",
         )
     return (
         "NORMAL",
         {"news_events": 25, "technical_price": 25, "fundamentals_claude": 30, "chips_risk": 20},
-        "常態波動期：維持平衡權重（財報底氣上限 30%），依紅隊分數紀律執行。",
+        "常態波動期：維持平衡評估權重（財報底氣上限 30%）。",
     )
 
 
 def generate_mock_intel(
     tw: Sequence[str], us: Sequence[str], etf: Sequence[str]
 ) -> Tuple[List[TechnicalSnapshot], List[TrustedNewsItem]]:
+    now_iso = utc_now_iso()
+    mock_date = now_iso[:10]
     technicals: List[TechnicalSnapshot] = []
     for raw in tw:
         sym = normalize_tw_symbol(raw)
         technicals.append(
             TechnicalSnapshot(
-                market="tw", symbol=sym, name=f"{sym} (Mock)", currency="TWD",
+                market="tw", symbol=sym, name=f"{sym} (Mock)", currency="TWD", trade_date=mock_date,
                 close=960.0, change_1d_pct=-3.2, change_5d_pct=-7.8, change_20d_pct=-5.1,
                 ma20=1010.0, ma60=985.0, ma200=890.0, rsi14=36.4,
                 drawdown_20d_pct=-11.2, volume_ratio_20d=1.65, gap_pct=-2.4,
@@ -418,12 +512,12 @@ def generate_mock_intel(
         sym = raw.strip().upper()
         technicals.append(
             TechnicalSnapshot(
-                market="us", symbol=sym, name=f"{sym} (Mock)", currency="USD",
+                market="us", symbol=sym, name=f"{sym} (Mock)", currency="USD", trade_date=mock_date,
                 close=118.5, change_1d_pct=-6.4, change_5d_pct=-14.2, change_20d_pct=-19.5,
                 ma20=138.0, ma60=132.0, ma200=115.0, rsi14=28.9,
                 drawdown_20d_pct=-22.4, volume_ratio_20d=2.35, gap_pct=-4.1,
                 regime="EVENT_SHOCK_SELLOFF",
-                signals=["單日重挫 -6.40%（高波動警示）", "近 5 日急跌 -14.20%（嚴防事件性殺盤）", "向下跳空缺口 -4.10%"],
+                signals=["單日重挫 -6.40%（高波動警示）", "近 5 日急跌 -14.20%（異常賣壓）", "向下跳空缺口 -4.10%"],
             )
         )
     for raw in etf:
@@ -431,7 +525,7 @@ def generate_mock_intel(
         technicals.append(
             TechnicalSnapshot(
                 market="etf", symbol=sym, name=f"{sym} (Mock)",
-                currency="TWD" if sym.endswith((".TW", ".TWO")) else "USD",
+                currency="TWD" if sym.endswith((".TW", ".TWO")) else "USD", trade_date=mock_date,
                 close=535.0, change_1d_pct=-0.8, change_5d_pct=-1.5, change_20d_pct=1.2,
                 ma20=532.0, ma60=520.0, ma200=490.0, rsi14=52.0,
                 drawdown_20d_pct=-2.1, volume_ratio_20d=1.05, gap_pct=-0.2,
@@ -443,10 +537,10 @@ def generate_mock_intel(
     news = [
         TrustedNewsItem(
             query=us[0] if us else "NVDA",
-            title="Sample Tier-1 Governance Event: Executive transition rattles semiconductor supply chain despite record quarter - Reuters",
+            title="Sample Tier-1 Governance Event: CEO resignation rattles semiconductor supply chain despite record quarter - Reuters",
             source="Reuters",
             tier="TIER_1",
-            published=utc_now_iso(),
+            published=now_iso,
             link="https://www.reuters.com/",
             event_tags=["TYPE_A_GOVERNANCE"],
         ),
@@ -455,7 +549,7 @@ def generate_mock_intel(
             title="美系大廠消息面震盪引發台股 AI 供應鏈波動，法人關注量縮止跌訊號 - 經濟日報",
             source="經濟日報",
             tier="TIER_2",
-            published=utc_now_iso(),
+            published=now_iso,
             link="https://money.udn.com/",
             event_tags=[],
         ),
@@ -470,23 +564,23 @@ def render_context_markdown(
 ) -> str:
     regime, weights, guidance = determine_overall_regime(technicals, news_items)
     lines = [
-        f"# 00_Context_Packet｜跨市場技術線型與可信新聞數據包",
+        "# 00_Context_Packet｜跨市場技術線型與可信新聞數據包",
         "",
         f"- **產生時間（UTC）**：`{generated_at}`",
         f"- **自動判定市場狀態（Regime）**：**`{regime}`**",
-        f"- **動態建議權重**：可信新聞 **{weights['news_events']}%** ｜ 技術線型 **{weights['technical_price']}%** ｜ Claude 財報底氣 **{weights['fundamentals_claude']}%** ｜ 籌碼風控 **{weights['chips_risk']}%**",
-        f"- **操作總指引**：{guidance}",
+        f"- **動態評估權重**：可信新聞 **{weights['news_events']}%** ｜ 技術線型 **{weights['technical_price']}%** ｜ Claude 財報底氣 **{weights['fundamentals_claude']}%** ｜ 籌碼風控 **{weights['chips_risk']}%**",
+        f"- **狀態摘要**：{guidance}",
         "",
         "---",
         "",
         "## 一、技術線型與量價結構快照（供 Gemini Pro #2 判讀）",
         "",
-        "| 市場 | 代號 | 收盤 | 1D | 5D | 20D回撤 | MA20 | MA60 | RSI14 | 量比 | 價格狀態（Regime） | 關鍵訊號 |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |",
+        "| 市場 | 代號 | 交易日 | 收盤 | 1D | 5D | 20D回撤 | MA20 | MA60 | RSI14 | 量比 | 價格狀態（Regime） | 關鍵訊號 |",
+        "| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |",
     ]
     for t in technicals:
         if t.error:
-            lines.append(f"| `{t.market}` | **{t.symbol}** | ERR | - | - | - | - | - | - | - | `{t.regime}` | `{t.error}` |")
+            lines.append(f"| `{t.market}` | **{t.symbol}** | `{t.trade_date}` | ERR | - | - | - | - | - | - | - | `{t.regime}` | `{t.error}` |")
             continue
         ma20_s = f"{t.ma20:,.2f}" if t.ma20 is not None else "N/A"
         ma60_s = f"{t.ma60:,.2f}" if t.ma60 is not None else "N/A"
@@ -497,34 +591,34 @@ def render_context_markdown(
         c5 = f"{t.change_5d_pct:+.2f}%" if t.change_5d_pct is not None else "N/A"
         sig_s = "；".join(t.signals[:2]) if t.signals else "-"
         lines.append(
-            f"| `{t.market}` | **{t.symbol}** | {t.close:,.2f} | {c1} | {c5} | {dd_s} | {ma20_s} | {ma60_s} | {rsi_s} | {vr_s} | `{t.regime}` | {sig_s} |"
+            f"| `{t.market}` | **{t.symbol}** | `{t.trade_date}` | {t.close:,.2f} | {c1} | {c5} | {dd_s} | {ma20_s} | {ma60_s} | {rsi_s} | {vr_s} | `{t.regime}` | {sig_s} |"
         )
 
     lines.extend([
         "",
         "---",
         "",
-        "## 二、可信來源新聞事件雷達（僅保留 Tier-1 / Tier-2，已過濾社群傳聞｜供 Gemini Pro #1 判讀）",
+        "## 二、近 3 日可信來源新聞事件雷達（僅比對來源欄 Tier-1 / Tier-2，整詞比對關鍵字｜供 Gemini Pro #1 判讀）",
         "",
     ])
     if not news_items:
-        lines.append("- 目前查詢標的未檢出近期 Tier-1 / Tier-2 重大新聞（或處於離線無新聞結果）。")
+        lines.append("- 近 3 天內未檢出符合可信來源白名單之新聞。")
     else:
         for idx, n in enumerate(news_items, start=1):
             tag_str = f" `{' / '.join(n.event_tags)}`" if n.event_tags else ""
             lines.append(f"{idx}. **[{n.tier}]**{tag_str} {n.title}")
-            lines.append(f"   - 來源：{n.source} ｜ 查詢關鍵字：`{n.query}` ｜ 時間：{n.published}")
+            lines.append(f"   - 來源：`{n.source}` ｜ 查詢關鍵字：`{n.query}` ｜ 發布時間（UTC）：`{n.published}`")
             lines.append(f"   - 連結：{n.link}")
 
     lines.extend([
         "",
         "---",
         "",
-        "## 三、四帳號交棒步驟（Shared Hub Workflow）",
-        "1. **Gemini Pro #1（新聞事件官）**：讀取第二節 + 即時搜尋，產出 `01_news_event_brief.md`（標註 Type A/B/C/D 與台股供應鏈連動）。",
-        "2. **Gemini Pro #2（技術線型官）**：讀取第一節技術矩陣，產出 `02_technical_regime.md`（標出嚴禁接刀區與右側確認點）。",
-        "3. **Claude Pro #1（財報底氣官，權重強制鎖定受控）**：評估事件是否摧毀未來 4 季現金流與護城河，產出 `03_fundamental_redteam.md`。",
-        "4. **Gemini Pro #3（動態權重總裁判）**：讀取上述三份報告並套用上方動態權重，產出 `04_final_verdict.md` 存入 `my-cases/` 觸發 Email 推播。",
+        "## 三、四帳號客觀分工步驟（Shared Hub Workflow）",
+        "1. **Gemini Pro #1（新聞事件官）**：讀取第二節 + 即時查核，產出 `01_news_event_brief.md`（標註 Type A/B/C/D 與台股供應鏈外溢影響）。",
+        "2. **Gemini Pro #2（技術線型官）**：讀取第一節技術矩陣，產出 `02_technical_regime.md`（標記價格結構、關鍵均線／缺口與量能狀態）。",
+        "3. **Claude Pro #1（財報底氣官，權重強制鎖定受控）**：評估事件是否動搖未來 4 季現金流與護城河，產出 `03_fundamental_redteam.md`。",
+        "4. **Gemini Pro #3（動態權重總裁判）**：讀取上述三份報告並套用動態權重，產出客觀綜合風險評估與矛盾點彙整 `04_final_verdict.md`（**不輸出買賣行動指令**，最終操作決策由投資人自行裁決）。",
     ])
     return "\n".join(lines)
 
@@ -532,13 +626,14 @@ def render_context_markdown(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="irt-intel",
-        description="Generate v2 Technical Regime + Trusted News Event context packet for the 4-account Red-Team Hub.",
+        description="Generate v2 Technical Regime + 3-Day Trusted News Event context packet.",
     )
     parser.add_argument("--tw", action="append", help="Taiwan stock tickers (e.g. 2330,2382)")
     parser.add_argument("--us", action="append", help="US stock tickers (e.g. NVDA,AAPL)")
     parser.add_argument("--etf", action="append", help="ETF tickers (e.g. 0050,VOO)")
     parser.add_argument("--news-query", action="append", help="Extra trusted news search queries")
     parser.add_argument("--max-news", type=int, default=4, help="Max trusted news items per query")
+    parser.add_argument("--max-age-days", type=int, default=3, help="Max news age in days (default: 3)")
     parser.add_argument("--out-md", help="Write Markdown context packet to file")
     parser.add_argument("--out-json", help="Write JSON context packet to file")
     parser.add_argument("--mock", action="store_true", help="Use deterministic offline mock data")
@@ -573,18 +668,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         news_items = []
         seen_titles = set()
         for q in us_list:
-            for item in fetch_trusted_news(f"{q} stock", lang="en", max_items=args.max_news, timeout=args.timeout):
+            for item in fetch_trusted_news(
+                f"{q} stock", lang="en", max_items=args.max_news, max_age_days=args.max_age_days, timeout=args.timeout
+            ):
                 if item.title not in seen_titles:
                     seen_titles.add(item.title)
                     news_items.append(item)
         for q in tw_list:
-            for item in fetch_trusted_news(f"{q} 台股", lang="zh-TW", max_items=args.max_news, timeout=args.timeout):
+            for item in fetch_trusted_news(
+                f"{q} 台股", lang="zh-TW", max_items=args.max_news, max_age_days=args.max_age_days, timeout=args.timeout
+            ):
                 if item.title not in seen_titles:
                     seen_titles.add(item.title)
                     news_items.append(item)
         for q in extra_queries:
             lang = "zh-TW" if any("\u4e00" <= ch <= "\u9fff" for ch in q) else "en"
-            for item in fetch_trusted_news(q, lang=lang, max_items=args.max_news, timeout=args.timeout):
+            for item in fetch_trusted_news(
+                q, lang=lang, max_items=args.max_news, max_age_days=args.max_age_days, timeout=args.timeout
+            ):
                 if item.title not in seen_titles:
                     seen_titles.add(item.title)
                     news_items.append(item)

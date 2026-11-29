@@ -107,7 +107,10 @@ class EmailDigestTests(unittest.TestCase):
             txt = render_digest_text(cases, quotes, [], "2026-11-25T00:00:00Z")
             html_out = render_digest_html(cases, quotes, [], "2026-11-25T00:00:00Z")
             self.assertIn("VOO", txt)
+            self.assertIn(f"交易日: {quotes[0].trade_date}", txt)
             self.assertIn("VOO", html_out)
+            self.assertIn("交易日", html_out)
+            self.assertIn(quotes[0].trade_date, html_out)
 
 
 if __name__ == "__main__":
