@@ -283,6 +283,74 @@ class MarketIntelTests(unittest.TestCase):
             tags = detect_event_tags(shock)
             self.assertIn("TYPE_B_FUNDAMENTAL_SHOCK", tags, f"Missed shock for: {shock}")
 
+    def test_g2c_role_verb_gap_allows_punctuation_numbers_and_12_zh_chars_in_clause(self):
+        for headline in (
+            "Intel CFO, 61, retires",
+            "Apple COO (59) to retire",
+            "TSMC chairman, aged 70, retiring",
+            "Chief Financial Officer Jane Doe, 58, plans to retire",
+            "Samsung CEO — 63 — quits",
+            "董事長預計於明年股東會後正式退休",
+            "財務長因個人生涯規劃決定離職",
+            "總經理將在年底前正式交棒",
+        ):
+            self.assertIn("TYPE_A_GOVERNANCE", detect_event_tags(headline), f"Missing TYPE_A_GOVERNANCE for: {headline}")
+
+        for benign in (
+            "CFO, 52, discusses margin outlook",
+            "董事長出席活動，員工退休金制度調整",
+            "執行長表示；公司員工離職率下降",
+            "總經理看好明年需求。勞工退休金新制上路",
+        ):
+            self.assertNotIn("TYPE_A_GOVERNANCE", detect_event_tags(benign), f"False positive for: {benign}")
+
+    def test_g3c_zh_probe_and_raid_whitelist_structures_only(self):
+        for benign in (
+            "美國消費者信心調查下滑",
+            "企業景氣調查顯示樂觀",
+            "受調查企業多數計畫加薪",
+            "接受市場調查的投資人多數樂觀",
+            "配合調查的廠商中多數樂觀",
+            "滿意度調查出爐",
+            "研究機構調查指出需求強勁",
+            "歐盟統計局調查顯示通膨降溫",
+            "搜索業者百度營收成長",
+            "搜索巨頭擴大AI投資",
+            "搜索功能升級",
+        ):
+            self.assertNotIn("TYPE_B_FUNDAMENTAL_SHOCK", detect_event_tags(benign), f"False shock for: {benign}")
+
+        for shock in (
+            # (a) fixed compounds
+            "法院核發搜索票",
+            "美國商務部啟動反傾銷調查",
+            "美方展開301調查",
+            # (b) enforcement / regulatory agency as subject
+            "公司遭地檢署調查",
+            "警方昨天搜索工廠",
+            "SEC正調查特斯拉",
+            "公平會調查",
+            "檢調兵分多路搜索",
+            "金管會對該公司展開調查",
+            "檢調赴總部搜索",
+            "歐盟執委會對蘋果展開調查",
+            # (c) passive 遭／被, or launch verbs + 調查
+            "總經理辦公室被搜索",
+            "被美國商務部調查",
+            "公司遭到檢調大舉搜索",
+            "商務部立案調查進口晶片",
+            "發動調查",
+        ):
+            self.assertIn("TYPE_B_FUNDAMENTAL_SHOCK", detect_event_tags(shock), f"Missed shock for: {shock}")
+
+    def test_g3c_zh_rules_use_no_lookaround_exclusion_lists(self):
+        import cli.market_intel as mi
+
+        for pat in mi.SHOCK_PATTERNS["TYPE_B_FUNDAMENTAL_SHOCK"]:
+            if "調查" in pat.pattern or "搜索" in pat.pattern:
+                for lookaround in ("(?!", "(?<!", "(?<="):
+                    self.assertNotIn(lookaround, pat.pattern, f"Lookaround exclusion list in: {pat.pattern}")
+
 
 if __name__ == "__main__":
     unittest.main()

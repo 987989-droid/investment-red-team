@@ -8,6 +8,9 @@
  *    - G1：僅明確事件反轉片語（returns as CEO、reinstated、解禁、撤銷禁令等）才判反轉，單詞 returns／回歸不觸發。
  *    - G2：單詞 CEO／董事長／執行長不觸發衝擊，須同時搭配異動動詞（辭職、停職、復職、撤換等）。
  *    - G3：支援詞形變化與連字號（export-control、investigating、recalls）及檢調／搜索／約談。
+ *    - G2c：英文職稱與動詞間容許逗號、括號與年齡／數字（CFO, 58, retires）；中文同一分句內（不跨 ，。；）12 字內。
+ *    - G3c：中文「調查」「搜索」只認白名單結構：(a) 固定複合詞（調查局、搜索票、反傾銷調查）；
+ *      (b) 執法或監管機關為主詞；(c) 遭／被＋調查／搜索，或 展開／啟動／立案／發動＋調查。
  * 4. G4：先對全部新聞完成過濾與排序（Tier-1 -> 命中事件 -> 最新），最後才截量。
  * 5. 僅提供客觀事件與風險摘要，不輸出買賣行動指令。
  *
@@ -56,12 +59,34 @@ const EN_TRANSITION =
   "|remov(?:e|es|ed|ing|al)|replac(?:e|es|ed|ing|ement)|depart(?:s|ed|ing|ure)?" +
   "|exit(?:s|ed|ing)?|reinstat(?:e|es|ed|ing|ement)|shake[\\s-]?up|overhaul" +
   "|succession|successor|turmoil|drama|infighting|proxy[\\s-]+fight";
-const EN_WORD_GAP = "(?:'s)?(?:\\s+[a-z0-9'$&.,:-]+){0,4}\\s+";
+// G2c: 職稱與動詞之間容許逗號、括號、破折號與年齡／數字等短詞（CFO, 58, retires）
+const EN_SEP = "[\\s,;:()\\[\\]\\u2013\\u2014]+";
+const EN_WORD_GAP = `(?:['\\u2019]?s)?(?:${EN_SEP}[a-z0-9'\\u2019$&.%-]+){0,5}${EN_SEP}`;
 const ZH_ROLE = "(?:執行長|董事長|副董事長|總裁|副總裁|總經理|財務長|營運長|技術長|創辦人|獨董|獨立董事|董事會|高層|CEO|CFO)";
 const ZH_TRANSITION_UNAMBIGUOUS =
   "辭職|請辭|閃辭|辭任|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任";
-const ZH_BENIGN_SURVEY_PREFIX = "(?<!市場)(?<!問卷)(?<!民意)(?<!民調)(?<!滿意度)(?<!消費)(?<!消費者)(?<!產業)(?<!景氣)(?<!機構)(?<!外資)(?<!分析師)(?<!研究)(?<!薪資)(?<!就業)(?<!抽樣)(?<!線上)(?<!年度)";
-const ZH_BENIGN_SURVEY_SUFFIX = "(?!顯示|指出|發現|報告|統計|數據|問卷|樣本)";
+// 同一分句內的單一字元（不跨 ，。； 及其半形／驚嘆號）
+const ZH_CLAUSE_CHAR = "[^，。；,;！？!?\\n]";
+
+// G3c：中文「調查」「搜索」改用白名單結構（不再使用 lookahead／lookbehind 排除字清單）
+const ZH_ENFORCER =
+  "檢調|檢警|檢方|檢察官|檢察署|地檢署|高檢署|特偵組|調查局|調查站|調查處|調查官|廉政署|警方|警察|刑事局" +
+  "|法務部|司法部|SEC|DOJ|FBI|FTC";
+const ZH_REGULATOR =
+  "金管會|證期局|銀行局|保險局|檢查局|公平會|證交所|櫃買中心|國稅局|海關|主管機關|監管機關|監管機構|監管單位" +
+  "|監理機關|執法機關|執法單位|商務部|證監會|證券交易委員會|市場監管總局|市監總局|反壟斷機構|競爭主管機關" +
+  "|歐盟執委會|歐盟委員會|歐盟|美方|貿易代表署|USTR|國際貿易委員會";
+const ZH_AGENCY = `(?:${ZH_ENFORCER}|${ZH_REGULATOR})`;
+const ZH_PROBE_ADV =
+  "已經|已|正在|正|將會|將|也|亦|再度|再次|再|首度|首次|隨即|立即|主動|持續|全面|深入|擴大|大舉|連夜|同步|聯手" +
+  "|日前|近日|稍早|今天|今日|今|昨天|昨日|昨|上週|本週|分頭|兵分[多兩二三四五六七八九十數0-9]+路";
+const ZH_PROBE_VERB = "展開|啟動|立案|發動|介入|進行|著手|開始|宣布|宣佈|決定|重啟|正式|依法";
+const ZH_PROBE_CONN = `(?:${ZH_PROBE_ADV}|${ZH_PROBE_VERB})`;
+const ZH_PROBE_PREP = "(?:對|針對|就|赴|前往|到|至|進入|直搗)";
+const ZH_PROBE_MOD =
+  "刑事|司法|行政|內部|專案|懲戒|反傾銷|反補貼|反壟斷|反托拉斯|雙反|301|337|232|國安|舞弊|弊案|內線交易|不法|違規" +
+  "|貪汙|貪污|洗錢";
+const ZH_PROBE_TARGET = "(?:調查|搜索)";
 
 const EVENT_PATTERNS = {
   TYPE_A_GOVERNANCE: [
@@ -71,7 +96,7 @@ const EVENT_PATTERNS = {
     asciiWordRe_(`(?:${EN_ROLE})\\s+return(?:s|ed|ing)?\\s+(?:as\\s+(?:${EN_ROLE})|to\\s+(?:helm|lead|office|role|board|post)|after\\b)`),
     asciiWordRe_(`return(?:s|ed|ing)?\\s+as\\s+(?:${EN_ROLE})`),
     new RegExp(`(?:${ZH_TRANSITION_UNAMBIGUOUS})`),
-    new RegExp(`${ZH_ROLE}[^，。；\\n]{0,8}(?:退休|離職|交棒|辭任)`),
+    new RegExp(`${ZH_ROLE}${ZH_CLAUSE_CHAR}{0,12}(?:退休|離職|交棒|辭任)`),
     new RegExp(`(?:辭任|交棒)[^，。；\\n]{0,4}${ZH_ROLE}`),
     new RegExp(`${ZH_ROLE}[^，。；\\n]{0,4}(?:回歸|重掌)`)
   ],
@@ -90,13 +115,15 @@ const EVENT_PATTERNS = {
     asciiWordRe_("layoff(?:s)?|lay[\\s-]+off(?:s)?|laid[\\s-]+off"),
     asciiWordRe_("debt[\\s-]+default|bond[\\s-]+default|bankrupt(?:cy)?|insolven(?:cy|t)|delist(?:s|ed|ing)?"),
     /禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|召回|檢調|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員/,
-    /調查局|調查官|調查站|調查處|(?:內部|司法|刑事|行政|專案|懲戒|反傾銷|雙反|301|337|國安|舞弊|弊案|內線交易|反壟斷)調查/,
-    new RegExp(`(?:檢調|檢警|檢方|檢察官|法務部|金管會|公平會|證交所|櫃買中心|國稅局|海關|主管機關|監管機關|監管機構|執法機關|司法部|商務部|證監會|SEC|DOJ|FTC|歐盟|美方|警方|廉政署)[^，。；\\n]{0,6}${ZH_BENIGN_SURVEY_PREFIX}調查${ZH_BENIGN_SURVEY_SUFFIX}`),
-    new RegExp(`(?:遭|受|被|面臨|立案|啟動|展開|發動|接受|介入|捲入|列入|配合)[^，。；\\n]{0,4}${ZH_BENIGN_SURVEY_PREFIX}調查${ZH_BENIGN_SURVEY_SUFFIX}`),
-    /搜索票|搜索令|突擊搜索|大動作搜索|兵分[^，。；\n]{0,4}搜索/,
-    /(?:檢調|檢警|檢方|檢察官|調查局|廉政署|警方|警察|司法|監管|主管機關|執法|海關|反壟斷|歐盟)[^，。；\n]{0,6}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)/,
-    /(?:遭|被)[^，。；\n]{0,4}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)/,
-    /搜索[^，。；\n]{0,6}(?:公司|總部|辦公室|廠區|住處|處所|約談|查扣|帶回)/
+    // G3c (a) 固定複合詞
+    new RegExp(`調查局|調查官|調查站|調查處|搜索票|搜索令|搜索扣押|突擊搜索|大動作搜索|兵分[多兩二三四五六七八九十數0-9]+路搜索|(?:${ZH_PROBE_MOD})調查`),
+    // G3c (b) 執法或監管機關為主詞
+    new RegExp(`${ZH_AGENCY}${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
+    new RegExp(`(?:${ZH_ENFORCER})(?:${ZH_PROBE_ADV})*${ZH_PROBE_PREP}${ZH_CLAUSE_CHAR}{1,12}?${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
+    new RegExp(`(?:${ZH_REGULATOR})(?:${ZH_PROBE_ADV})*${ZH_PROBE_PREP}${ZH_CLAUSE_CHAR}{1,12}?${ZH_PROBE_CONN}*(?:${ZH_PROBE_VERB})${ZH_PROBE_TARGET}`),
+    // G3c (c) 遭／被＋調查／搜索；展開／啟動／立案／發動＋調查
+    new RegExp(`(?:遭|被)(?:到|受)?(?:[\\u4e00-\\u9fffA-Za-z]{0,4}?${ZH_AGENCY})?${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
+    new RegExp(`(?:展開|啟動|立案|發動)了?(?:對${ZH_CLAUSE_CHAR}{1,12}?的)?(?:全面|深入|正式|初步|獨立|相關|${ZH_PROBE_MOD})?調查`)
   ],
   TYPE_C_MACRO_TARIFF: [
     asciiWordRe_("tariff(?:s)?"),
@@ -361,7 +388,22 @@ function testRulesLocally() {
     ["G3b 搜索引擎 不判利空", !detectEventTags_("搜索引擎市占率變化").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
     ["G3b 主管機關展開調查 判利空", detectEventTags_("主管機關展開調查").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
     ["G3b 調查局搜索公司 判利空", detectEventTags_("調查局搜索公司").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
-    ["G3b 公司遭調查 判利空", detectEventTags_("公司遭調查引發波動").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
+    ["G3b 公司遭調查 判利空", detectEventTags_("公司遭調查引發波動").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G2c 職稱夾逗號與年齡 判治理衝擊", detectEventTags_("Intel CFO, 61, retires").includes("TYPE_A_GOVERNANCE")],
+    ["G2c 職稱夾括號年齡 判治理衝擊", detectEventTags_("Apple COO (59) to retire").includes("TYPE_A_GOVERNANCE")],
+    ["G2c 中文同分句 12 字內 判治理衝擊", detectEventTags_("董事長預計於明年股東會後正式退休").includes("TYPE_A_GOVERNANCE")],
+    ["G2c 中文跨逗號 不判治理衝擊", !detectEventTags_("董事長出席活動，員工退休金制度調整").includes("TYPE_A_GOVERNANCE")],
+    ["G2c 職稱單獨出現 不判治理衝擊", !detectEventTags_("CFO, 52, discusses margin outlook").includes("TYPE_A_GOVERNANCE")],
+    ["G3c 信心調查 不判利空", !detectEventTags_("美國消費者信心調查下滑").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 受調查企業 不判利空", !detectEventTags_("受調查企業多數計畫加薪").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 接受調查的投資人 不判利空", !detectEventTags_("接受市場調查的投資人多數樂觀").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 配合調查的廠商 不判利空", !detectEventTags_("配合調查的廠商中多數樂觀").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 搜索業者 不判利空", !detectEventTags_("搜索業者百度營收成長").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 遭地檢署調查 判利空", detectEventTags_("公司遭地檢署調查").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 辦公室被搜索 判利空", detectEventTags_("總經理辦公室被搜索").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 機關為主詞 判利空", detectEventTags_("警方昨天搜索工廠").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 立案調查 判利空", detectEventTags_("商務部立案調查進口晶片").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3c 搜索票 判利空", detectEventTags_("法院核發搜索票").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
   ];
 
   const ranked = filterAndRankItems_(

@@ -109,13 +109,46 @@ _EN_TRANSITION = (
     r"|exit(?:s|ed|ing)?|reinstat(?:e|es|ed|ing|ement)|shake[\s-]?up|overhaul"
     r"|succession|successor|turmoil|drama|infighting|proxy[\s-]+fight"
 )
-_EN_WORD_GAP = r"(?:'s)?(?:\s+[a-z0-9'$&.,:-]+){0,4}\s+"
+# G2c: role and verb may be separated by commas / parentheses / dashes and short tokens such as an age or number
+# (e.g. "CFO, 58, retires", "CEO (61) to retire", "Chief Financial Officer Jane Doe, 58, plans to retire").
+_EN_SEP = r"[\s,;:()\[\]\u2013\u2014]+"
+_EN_WORD_GAP = rf"(?:['\u2019]?s)?(?:{_EN_SEP}[a-z0-9'\u2019$&.%-]+){{0,5}}{_EN_SEP}"
 _ZH_ROLE = r"(?:執行長|董事長|副董事長|總裁|副總裁|總經理|財務長|營運長|技術長|創辦人|獨董|獨立董事|董事會|高層|CEO|CFO)"
 _ZH_TRANSITION_UNAMBIGUOUS = (
     r"辭職|請辭|閃辭|辭任|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任"
 )
-_ZH_BENIGN_SURVEY_PREFIX = r"(?<!市場)(?<!問卷)(?<!民意)(?<!民調)(?<!滿意度)(?<!消費)(?<!消費者)(?<!產業)(?<!景氣)(?<!機構)(?<!外資)(?<!分析師)(?<!研究)(?<!薪資)(?<!就業)(?<!抽樣)(?<!線上)(?<!年度)"
-_ZH_BENIGN_SURVEY_SUFFIX = r"(?!顯示|指出|發現|報告|統計|數據|問卷|樣本)"
+# One character inside the same Chinese clause (never crosses ，。； or their ASCII / exclamation counterparts)
+_ZH_CLAUSE_CHAR = r"[^，。；,;！？!?\n]"
+
+# G3c: Chinese 調查／搜索 use a WHITELIST of structures only (no lookahead/lookbehind exclusion lists).
+# Enforcement bodies that may act as bare subject (e.g. 檢方調查、警方搜索)
+_ZH_ENFORCER = (
+    r"檢調|檢警|檢方|檢察官|檢察署|地檢署|高檢署|特偵組|調查局|調查站|調查處|調查官|廉政署|警方|警察|刑事局"
+    r"|法務部|司法部|SEC|DOJ|FBI|FTC"
+)
+# Regulators / trade authorities (in the longer "agency + 對/針對… + 調查" form they also need an explicit action verb)
+_ZH_REGULATOR = (
+    r"金管會|證期局|銀行局|保險局|檢查局|公平會|證交所|櫃買中心|國稅局|海關|主管機關|監管機關|監管機構|監管單位"
+    r"|監理機關|執法機關|執法單位|商務部|證監會|證券交易委員會|市場監管總局|市監總局|反壟斷機構|競爭主管機關"
+    r"|歐盟執委會|歐盟委員會|歐盟|美方|貿易代表署|USTR|國際貿易委員會"
+)
+_ZH_AGENCY = rf"(?:{_ZH_ENFORCER}|{_ZH_REGULATOR})"
+# Adverbs / time words that may sit between an agency subject and its action
+_ZH_PROBE_ADV = (
+    r"已經|已|正在|正|將會|將|也|亦|再度|再次|再|首度|首次|隨即|立即|主動|持續|全面|深入|擴大|大舉|連夜|同步|聯手"
+    r"|日前|近日|稍早|今天|今日|今|昨天|昨日|昨|上週|本週|分頭|兵分[多兩二三四五六七八九十數0-9]+路"
+)
+# Action verbs that make 調查／搜索 the predicate of an agency
+_ZH_PROBE_VERB = r"展開|啟動|立案|發動|介入|進行|著手|開始|宣布|宣佈|決定|重啟|正式|依法"
+_ZH_PROBE_CONN = rf"(?:{_ZH_PROBE_ADV}|{_ZH_PROBE_VERB})"
+# Prepositions introducing the probed target / raided location (金管會對該公司展開調查、檢調赴總部搜索)
+_ZH_PROBE_PREP = r"(?:對|針對|就|赴|前往|到|至|進入|直搗)"
+# Fixed enforcement compounds ending in 調查
+_ZH_PROBE_MOD = (
+    r"刑事|司法|行政|內部|專案|懲戒|反傾銷|反補貼|反壟斷|反托拉斯|雙反|301|337|232|國安|舞弊|弊案|內線交易|不法|違規"
+    r"|貪汙|貪污|洗錢"
+)
+_ZH_PROBE_TARGET = r"(?:調查|搜索)"
 
 # High-impact event regex patterns (whole-word, inflection & hyphen aware, no bare role or bare "returns"/"回歸")
 SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
@@ -131,7 +164,8 @@ SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
         # Chinese: unambiguous governance transition terms (incl. 辭任)
         re.compile(rf"(?:{_ZH_TRANSITION_UNAMBIGUOUS})"),
         # Chinese: executive role + 退休/離職/交棒/辭任 (requires role so 勞工退休/員工離職率 do not trigger)
-        re.compile(rf"{_ZH_ROLE}[^，。；\n]{{0,8}}(?:退休|離職|交棒|辭任)"),
+        # G2c: up to 12 characters apart, but only inside the same clause (never across ，。；)
+        re.compile(rf"{_ZH_ROLE}{_ZH_CLAUSE_CHAR}{{0,12}}(?:退休|離職|交棒|辭任)"),
         re.compile(rf"(?:辭任|交棒)[^，。；\n]{{0,4}}{_ZH_ROLE}"),
         # Chinese: executive role + 回歸 / 重掌 (explicitly requires role, never matches 營收回歸)
         re.compile(rf"{_ZH_ROLE}[^，。；\n]{{0,4}}(?:回歸|重掌)"),
@@ -153,15 +187,21 @@ SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
         _w(r"debt[\s-]+default|bond[\s-]+default|bankrupt(?:cy)?|insolven(?:cy|t)|delist(?:s|ed|ing)?"),
         # Chinese: unambiguous regulatory/legal/supply-chain fundamental shocks
         re.compile(r"禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|召回|檢調|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員"),
-        # Chinese G3b: enforcement/judicial 調查 (excludes 調查顯示、市場調查、問卷調查 etc.)
-        re.compile(r"調查局|調查官|調查站|調查處|(?:內部|司法|刑事|行政|專案|懲戒|反傾銷|雙反|301|337|國安|舞弊|弊案|內線交易|反壟斷)調查"),
-        re.compile(rf"(?:檢調|檢警|檢方|檢察官|法務部|金管會|公平會|證交所|櫃買中心|國稅局|海關|主管機關|監管機關|監管機構|執法機關|司法部|商務部|證監會|SEC|DOJ|FTC|歐盟|美方|警方|廉政署)[^，。；\n]{{0,6}}{_ZH_BENIGN_SURVEY_PREFIX}調查{_ZH_BENIGN_SURVEY_SUFFIX}"),
-        re.compile(rf"(?:遭|受|被|面臨|立案|啟動|展開|發動|接受|介入|捲入|列入|配合)[^，。；\n]{{0,4}}{_ZH_BENIGN_SURVEY_PREFIX}調查{_ZH_BENIGN_SURVEY_SUFFIX}"),
-        # Chinese G3b: enforcement raid 搜索 (excludes 搜索引擎、搜索廣告、搜索功能 etc.)
-        re.compile(r"搜索票|搜索令|突擊搜索|大動作搜索|兵分[^，。；\n]{0,4}搜索"),
-        re.compile(r"(?:檢調|檢警|檢方|檢察官|調查局|廉政署|警方|警察|司法|監管|主管機關|執法|海關|反壟斷|歐盟)[^，。；\n]{0,6}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)"),
-        re.compile(r"(?:遭|被)[^，。；\n]{0,4}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)"),
-        re.compile(r"搜索[^，。；\n]{0,6}(?:公司|總部|辦公室|廠區|住處|處所|約談|查扣|帶回)"),
+        # Chinese G3c: 調查／搜索 judged as shock ONLY via the whitelisted structures below
+        # (a) fixed enforcement compounds: 調查局、搜索票、反傾銷調查、突擊搜索 …
+        re.compile(rf"調查局|調查官|調查站|調查處|搜索票|搜索令|搜索扣押|突擊搜索|大動作搜索|兵分[多兩二三四五六七八九十數0-9]+路搜索|(?:{_ZH_PROBE_MOD})調查"),
+        # (b) enforcement / regulatory agency as subject (agency + optional adverb/verb directly before the action):
+        #     檢方調查、警方搜索、檢調今搜索、金管會介入調查、主管機關展開調查、公平會調查
+        #     (an unrelated noun in between, as in 歐盟消費者信心調查, breaks the subject structure)
+        re.compile(rf"{_ZH_AGENCY}{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
+        #     agency + target/location: 檢調赴總部搜索、SEC對特斯拉調查、金管會對該公司展開調查
+        #     (regulators additionally need an explicit action verb in this longer form)
+        re.compile(rf"(?:{_ZH_ENFORCER})(?:{_ZH_PROBE_ADV})*{_ZH_PROBE_PREP}{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
+        re.compile(rf"(?:{_ZH_REGULATOR})(?:{_ZH_PROBE_ADV})*{_ZH_PROBE_PREP}{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_PROBE_CONN}*(?:{_ZH_PROBE_VERB}){_ZH_PROBE_TARGET}"),
+        # (c) passive 遭／被 (+ optional agency) + 調查／搜索: 遭檢方調查、住處遭搜索、被美國商務部調查
+        re.compile(rf"(?:遭|被)(?:到|受)?(?:[\u4e00-\u9fffA-Za-z]{{0,4}}?{_ZH_AGENCY})?{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
+        #     launch verbs + 調查: 展開調查、啟動反傾銷調查、立案調查、發動對該公司的調查
+        re.compile(rf"(?:展開|啟動|立案|發動)了?(?:對{_ZH_CLAUSE_CHAR}{{1,12}}?的)?(?:全面|深入|正式|初步|獨立|相關|{_ZH_PROBE_MOD})?調查"),
     ),
     "TYPE_C_MACRO_TARIFF": (
         _w(r"tariff(?:s)?"),
