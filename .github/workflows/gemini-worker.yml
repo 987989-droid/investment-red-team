@@ -62,8 +62,18 @@ jobs:
           GEMINI_CLI_TRUST_WORKSPACE: "true"
         run: |
           npm install -g --no-audit --no-fund @google/gemini-cli@0.71.1
-          gemini --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" 2>&1 | tee "$RUNNER_TEMP/gemini.log"
-          test "${PIPESTATUS[0]}" -eq 0
+          # 先用 pro；只有遇到 503／429（模型忙碌或限流）才改用 flash 再跑一次，其他錯誤直接失敗
+          set +e
+          gemini -m pro --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" > "$RUNNER_TEMP/gemini.log" 2>&1
+          rc=$?
+          if [ $rc -ne 0 ] && grep -qE 'status: (503|429)|high demand|RESOURCE_EXHAUSTED' "$RUNNER_TEMP/gemini.log"; then
+            echo "pro 忙碌（rc=$rc），改用 flash" | tee -a "$RUNNER_TEMP/gemini.log"
+            git checkout -- . && git clean -fdq
+            gemini -m flash --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" >> "$RUNNER_TEMP/gemini.log" 2>&1
+            rc=$?
+          fi
+          tail -n 40 "$RUNNER_TEMP/gemini.log"
+          if [ $rc -ne 0 ]; then echo "Gemini CLI 失敗（rc=$rc）" > "$RUNNER_TEMP/reason.txt"; exit 1; fi
 
       - name: Scope guard
         run: |
