@@ -69,8 +69,15 @@ jobs:
           if [ $rc -ne 0 ] && grep -qE 'status: (503|429)|high demand|RESOURCE_EXHAUSTED' "$RUNNER_TEMP/gemini.log"; then
             echo "flash 忙碌或額度用完（rc=$rc），改用 flash-lite" | tee -a "$RUNNER_TEMP/gemini.log"
             git checkout -- . && git clean -fdq
-            gemini -m flash-lite --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" >> "$RUNNER_TEMP/gemini.log" 2>&1
-            rc=$?
+            for attempt in 1 2 3; do
+              gemini -m flash-lite --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" >> "$RUNNER_TEMP/gemini.log" 2>&1
+              rc=$?
+              [ $rc -eq 0 ] && break
+              # 只有「每分鐘」限流才等 65 秒接著原進度再跑；每日額度用完或其他錯誤直接停
+              tail -n 30 "$RUNNER_TEMP/gemini.log" | grep -q 'per minute' || break
+              echo "flash-lite 每分鐘限流，第 ${attempt} 次，等 65 秒後接續" | tee -a "$RUNNER_TEMP/gemini.log"
+              sleep 65
+            done
           fi
           tail -n 40 "$RUNNER_TEMP/gemini.log"
           if [ $rc -ne 0 ]; then echo "Gemini CLI 失敗（rc=$rc）" > "$RUNNER_TEMP/reason.txt"; exit 1; fi
