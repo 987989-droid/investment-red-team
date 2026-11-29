@@ -49,7 +49,7 @@ jobs:
           {
             echo "你是本 repo 的開發者。只依下列交辦修改工作目錄中的檔案，改完即結束。"
             echo "規則：不得修改 .github/、acceptance/；不得刪除檔案；不得刪減或放寬 tests/ 既有斷言；不得新增套件或對外網址；不得執行 git commit、git push 或任何網路請求。"
-            echo "改完後自行執行 python3 -m unittest discover -s tests -v 確認全過。"
+            echo "改完後自行執行 python3 -m unittest discover -s tests -v 確認全過。每日請求額度很少：先一次讀完需要的檔案、一次改完，不要逐行試探或重複讀檔。"
             echo
             echo "# $ISSUE_TITLE"
             echo
@@ -62,14 +62,14 @@ jobs:
           GEMINI_CLI_TRUST_WORKSPACE: "true"
         run: |
           npm install -g --no-audit --no-fund @google/gemini-cli@0.71.1
-          # 先用 pro；只有遇到 503／429（模型忙碌或限流）才改用 flash 再跑一次，其他錯誤直接失敗
+          # 免費層：pro 常回 503，故先用 flash；遇 503／429 才改 flash-lite 再跑一次（各模型每日額度分開計算）
           set +e
-          gemini -m pro --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" > "$RUNNER_TEMP/gemini.log" 2>&1
+          gemini -m flash --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" > "$RUNNER_TEMP/gemini.log" 2>&1
           rc=$?
           if [ $rc -ne 0 ] && grep -qE 'status: (503|429)|high demand|RESOURCE_EXHAUSTED' "$RUNNER_TEMP/gemini.log"; then
-            echo "pro 忙碌（rc=$rc），改用 flash" | tee -a "$RUNNER_TEMP/gemini.log"
+            echo "flash 忙碌或額度用完（rc=$rc），改用 flash-lite" | tee -a "$RUNNER_TEMP/gemini.log"
             git checkout -- . && git clean -fdq
-            gemini -m flash --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" >> "$RUNNER_TEMP/gemini.log" 2>&1
+            gemini -m flash-lite --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" >> "$RUNNER_TEMP/gemini.log" 2>&1
             rc=$?
           fi
           tail -n 40 "$RUNNER_TEMP/gemini.log"
