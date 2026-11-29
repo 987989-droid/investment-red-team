@@ -1,6 +1,6 @@
 # Gemini 自動派工（Claude 維護；Gemini 不得修改本檔）
 # 觸發：repo 擁有者在 issue 加上 `gemini-task` 標籤。
-# 流程：Gemini CLI 依 issue 內文改程式（無 GitHub 權杖）→ 範圍守門 → 跑測試 → 推到 gemini/issue-<n> 並開 PR。
+# 流程：Gemini CLI 依 issue 內文改程式（無 GitHub 權杖）→ 範圍守門 → 跑測試 → 推到 gemini/issue-<n> 並在 issue 留言 `<!-- gemini-worker-done <sha> -->`（PR 由 Claude 開）。
 # 失敗時在 issue 留言 `<!-- gemini-worker-failed -->` 與失敗步驟，供 Claude 驗收排程讀取。
 name: gemini-worker
 
@@ -95,7 +95,7 @@ jobs:
           python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.txt"
           test "${PIPESTATUS[0]}" -eq 0
 
-      - name: Push branch and open PR
+      - name: Push branch and report
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -104,21 +104,20 @@ jobs:
           git checkout -b "$BRANCH"
           git commit -q -m "gemini: issue #${ISSUE_NUMBER}"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
+          # repo 設定不允許 Actions 開 PR，PR 由 Claude 驗收排程以擁有者身分開
           {
-            echo "Closes #${ISSUE_NUMBER}"
+            echo "<!-- gemini-worker-done $(git rev-parse HEAD) -->"
+            echo "已推送分支 \`${BRANCH}\`，等待 Claude 驗收。"
             echo
             echo '```'
             git diff --stat HEAD~1..HEAD
             echo '```'
             echo
-            echo '<details><summary>unittest</summary>'
-            echo
             echo '```'
-            tail -n 60 "$RUNNER_TEMP/tests.txt"
+            grep -E '^(Ran |OK|FAILED)' "$RUNNER_TEMP/tests.txt" | tail -n 5
             echo '```'
-            echo '</details>'
-          } > "$RUNNER_TEMP/pr.md"
-          gh pr create --base main --head "$BRANCH" --title "gemini: issue #${ISSUE_NUMBER}" --body-file "$RUNNER_TEMP/pr.md"
+          } > "$RUNNER_TEMP/done.md"
+          gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/done.md"
 
       - name: Report failure on issue
         if: failure()
