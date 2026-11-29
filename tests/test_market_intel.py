@@ -235,6 +235,54 @@ class MarketIntelTests(unittest.TestCase):
         for forbidden in ("行動指令", "試單", "分批建倉", "禁止建倉", "最終建議行動"):
             self.assertNotIn(forbidden, dash)
 
+    def test_g2b_quit_retire_and_zh_departure_verbs_require_role(self):
+        for headline in (
+            "Micron CFO quit after audit dispute",
+            "Startup CEO quits abruptly",
+            "CTO is quitting amid restructuring",
+            "TSMC chairman to retire next year",
+            "Intel CEO retires after 30 years",
+            "Founder retired as chairman",
+            "Board announces CEO retirement plan",
+            "聯發科董事長宣布退休",
+            "鴻海總經理交棒",
+            "公司財務長突然離職",
+            "獨立董事辭任引發關注",
+        ):
+            tags = detect_event_tags(headline)
+            self.assertIn("TYPE_A_GOVERNANCE", tags, f"Missing TYPE_A_GOVERNANCE for: {headline}")
+
+        # Benign non-executive retirement / turnover or bare role must stay empty
+        for benign in (
+            "Nvidia CEO says AI demand remains strong",
+            "台積電董事長出席頒獎典禮",
+            "勞工退休金提撥制度調整",
+            "科技業員工離職率創新低",
+        ):
+            self.assertNotIn("TYPE_A_GOVERNANCE", detect_event_tags(benign), f"False positive for: {benign}")
+
+    def test_g3b_zh_survey_and_search_engine_not_shock_while_enforcement_hits(self):
+        for benign in (
+            "調查顯示半導體景氣回溫",
+            "最新市場調查看好 AI 伺服器需求",
+            "公司公布年度問卷調查結果",
+            "搜索引擎市占率變化",
+            "新版 AI 搜索廣告帶動營收",
+        ):
+            tags = detect_event_tags(benign)
+            self.assertNotIn("TYPE_B_FUNDAMENTAL_SHOCK", tags, f"False shock for: {benign}")
+
+        for shock in (
+            "公司遭調查引發股價波動",
+            "主管機關展開調查",
+            "調查局搜索公司",
+            "公司遭檢調搜索約談",
+            "金管會介入調查財報異常",
+            "歐盟啟動反壟斷調查",
+        ):
+            tags = detect_event_tags(shock)
+            self.assertIn("TYPE_B_FUNDAMENTAL_SHOCK", tags, f"Missed shock for: {shock}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,15 +50,18 @@ const EN_ROLE =
   "ceo|cfo|coo|cto|chief[\\s-]+(?:executive|financial|operating|technology)(?:[\\s-]+officer)?" +
   "|chair(?:man|woman|person)?|president|founder|co[\\s-]?founder|director|executive|leadership|board";
 const EN_TRANSITION =
-  "resign(?:s|ed|ing|ation)?|step(?:s|ped|ping)?[\\s-]+down|oust(?:s|ed|ing|er)?" +
+  "resign(?:s|ed|ing|ations?)?|quit(?:s|ting)?|retir(?:e|es|ed|ing|ement)" +
+  "|step(?:s|ped|ping)?[\\s-]+(?:down|aside)|oust(?:s|ed|ing|er)?" +
   "|fire(?:s|d|ing)?|dismiss(?:es|ed|ing|al)?|suspend(?:s|ed|ing|sion)?" +
   "|remov(?:e|es|ed|ing|al)|replac(?:e|es|ed|ing|ement)|depart(?:s|ed|ing|ure)?" +
   "|exit(?:s|ed|ing)?|reinstat(?:e|es|ed|ing|ement)|shake[\\s-]?up|overhaul" +
   "|succession|successor|turmoil|drama|infighting|proxy[\\s-]+fight";
-const EN_WORD_GAP = "(?:\\s+[a-z0-9'$&.-]+){0,4}\\s+";
-const ZH_ROLE = "(?:執行長|董事長|副董事長|總經理|財務長|創辦人|董事會|高層|CEO|CFO)";
+const EN_WORD_GAP = "(?:'s)?(?:\\s+[a-z0-9'$&.,:-]+){0,4}\\s+";
+const ZH_ROLE = "(?:執行長|董事長|副董事長|總裁|副總裁|總經理|財務長|營運長|技術長|創辦人|獨董|獨立董事|董事會|高層|CEO|CFO)";
 const ZH_TRANSITION_UNAMBIGUOUS =
-  "辭職|請辭|閃辭|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任";
+  "辭職|請辭|閃辭|辭任|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任";
+const ZH_BENIGN_SURVEY_PREFIX = "(?<!市場)(?<!問卷)(?<!民意)(?<!民調)(?<!滿意度)(?<!消費)(?<!消費者)(?<!產業)(?<!景氣)(?<!機構)(?<!外資)(?<!分析師)(?<!研究)(?<!薪資)(?<!就業)(?<!抽樣)(?<!線上)(?<!年度)";
+const ZH_BENIGN_SURVEY_SUFFIX = "(?!顯示|指出|發現|報告|統計|數據|問卷|樣本)";
 
 const EVENT_PATTERNS = {
   TYPE_A_GOVERNANCE: [
@@ -68,6 +71,8 @@ const EVENT_PATTERNS = {
     asciiWordRe_(`(?:${EN_ROLE})\\s+return(?:s|ed|ing)?\\s+(?:as\\s+(?:${EN_ROLE})|to\\s+(?:helm|lead|office|role|board|post)|after\\b)`),
     asciiWordRe_(`return(?:s|ed|ing)?\\s+as\\s+(?:${EN_ROLE})`),
     new RegExp(`(?:${ZH_TRANSITION_UNAMBIGUOUS})`),
+    new RegExp(`${ZH_ROLE}[^，。；\\n]{0,8}(?:退休|離職|交棒|辭任)`),
+    new RegExp(`(?:辭任|交棒)[^，。；\\n]{0,4}${ZH_ROLE}`),
     new RegExp(`${ZH_ROLE}[^，。；\\n]{0,4}(?:回歸|重掌)`)
   ],
   TYPE_B_FUNDAMENTAL_SHOCK: [
@@ -84,7 +89,14 @@ const EVENT_PATTERNS = {
     asciiWordRe_("recall(?:s|ed|ing)?"),
     asciiWordRe_("layoff(?:s)?|lay[\\s-]+off(?:s)?|laid[\\s-]+off"),
     asciiWordRe_("debt[\\s-]+default|bond[\\s-]+default|bankrupt(?:cy)?|insolven(?:cy|t)|delist(?:s|ed|ing)?"),
-    /禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|調查|召回|檢調|搜索|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員/
+    /禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|召回|檢調|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員/,
+    /調查局|調查官|調查站|調查處|(?:內部|司法|刑事|行政|專案|懲戒|反傾銷|雙反|301|337|國安|舞弊|弊案|內線交易|反壟斷)調查/,
+    new RegExp(`(?:檢調|檢警|檢方|檢察官|法務部|金管會|公平會|證交所|櫃買中心|國稅局|海關|主管機關|監管機關|監管機構|執法機關|司法部|商務部|證監會|SEC|DOJ|FTC|歐盟|美方|警方|廉政署)[^，。；\\n]{0,6}${ZH_BENIGN_SURVEY_PREFIX}調查${ZH_BENIGN_SURVEY_SUFFIX}`),
+    new RegExp(`(?:遭|受|被|面臨|立案|啟動|展開|發動|接受|介入|捲入|列入|配合)[^，。；\\n]{0,4}${ZH_BENIGN_SURVEY_PREFIX}調查${ZH_BENIGN_SURVEY_SUFFIX}`),
+    /搜索票|搜索令|突擊搜索|大動作搜索|兵分[^，。；\n]{0,4}搜索/,
+    /(?:檢調|檢警|檢方|檢察官|調查局|廉政署|警方|警察|司法|監管|主管機關|執法|海關|反壟斷|歐盟)[^，。；\n]{0,6}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)/,
+    /(?:遭|被)[^，。；\n]{0,4}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)/,
+    /搜索[^，。；\n]{0,6}(?:公司|總部|辦公室|廠區|住處|處所|約談|查扣|帶回)/
   ],
   TYPE_C_MACRO_TARIFF: [
     asciiWordRe_("tariff(?:s)?"),
@@ -335,7 +347,21 @@ function testRulesLocally() {
     ["G3 export-control 命中", detectEventTags_("US weighs export-control rules").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
     ["G3 investigating 命中", detectEventTags_("SEC investigating chipmaker").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
     ["G3 recalls 命中", detectEventTags_("Company recalls 2 million units").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
-    ["G3 檢調搜索約談 命中", detectEventTags_("公司遭檢調搜索約談").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
+    ["G3 檢調搜索約談 命中", detectEventTags_("公司遭檢調搜索約談").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G2b CFO quit 判治理衝擊", detectEventTags_("Micron CFO quit after audit dispute").includes("TYPE_A_GOVERNANCE")],
+    ["G2b chairman to retire 判治理衝擊", detectEventTags_("TSMC chairman to retire next year").includes("TYPE_A_GOVERNANCE")],
+    ["G2b 董事長宣布退休 判治理衝擊", detectEventTags_("聯發科董事長宣布退休").includes("TYPE_A_GOVERNANCE")],
+    ["G2b 總經理交棒 判治理衝擊", detectEventTags_("鴻海總經理交棒").includes("TYPE_A_GOVERNANCE")],
+    ["G2b 財務長離職 判治理衝擊", detectEventTags_("公司財務長離職").includes("TYPE_A_GOVERNANCE")],
+    ["G2b 獨立董事辭任 判治理衝擊", detectEventTags_("獨立董事辭任引發關注").includes("TYPE_A_GOVERNANCE")],
+    ["G2b 勞工退休金 不判治理衝擊", !detectEventTags_("勞工退休金制度調整").includes("TYPE_A_GOVERNANCE")],
+    ["G3b 調查顯示 不判利空", !detectEventTags_("調查顯示半導體景氣回溫").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3b 市場調查 不判利空", !detectEventTags_("最新市場調查看好AI需求").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3b 問卷調查 不判利空", !detectEventTags_("年度問卷調查結果公布").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3b 搜索引擎 不判利空", !detectEventTags_("搜索引擎市占率變化").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3b 主管機關展開調查 判利空", detectEventTags_("主管機關展開調查").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3b 調查局搜索公司 判利空", detectEventTags_("調查局搜索公司").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3b 公司遭調查 判利空", detectEventTags_("公司遭調查引發波動").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
   ];
 
   const ranked = filterAndRankItems_(

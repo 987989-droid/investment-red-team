@@ -102,31 +102,37 @@ _EN_ROLE = (
     r"|chair(?:man|woman|person)?|president|founder|co[\s-]?founder|director|executive|leadership|board"
 )
 _EN_TRANSITION = (
-    r"resign(?:s|ed|ing|ation)?|step(?:s|ped|ping)?[\s-]+down|oust(?:s|ed|ing|er)?"
+    r"resign(?:s|ed|ing|ations?)?|quit(?:s|ting)?|retir(?:e|es|ed|ing|ement)"
+    r"|step(?:s|ped|ping)?[\s-]+(?:down|aside)|oust(?:s|ed|ing|er)?"
     r"|fire(?:s|d|ing)?|dismiss(?:es|ed|ing|al)?|suspend(?:s|ed|ing|sion)?"
     r"|remov(?:e|es|ed|ing|al)|replac(?:e|es|ed|ing|ement)|depart(?:s|ed|ing|ure)?"
     r"|exit(?:s|ed|ing)?|reinstat(?:e|es|ed|ing|ement)|shake[\s-]?up|overhaul"
     r"|succession|successor|turmoil|drama|infighting|proxy[\s-]+fight"
 )
-_EN_WORD_GAP = r"(?:\s+[a-z0-9'$&.-]+){0,4}\s+"
-_ZH_ROLE = r"(?:執行長|董事長|副董事長|總經理|財務長|創辦人|董事會|高層|CEO|CFO)"
+_EN_WORD_GAP = r"(?:'s)?(?:\s+[a-z0-9'$&.,:-]+){0,4}\s+"
+_ZH_ROLE = r"(?:執行長|董事長|副董事長|總裁|副總裁|總經理|財務長|營運長|技術長|創辦人|獨董|獨立董事|董事會|高層|CEO|CFO)"
 _ZH_TRANSITION_UNAMBIGUOUS = (
-    r"辭職|請辭|閃辭|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任"
+    r"辭職|請辭|閃辭|辭任|去職|下台|停職|撤換|解職|解任|免職|逼宮|換帥|內鬥|經營權之爭|卸任|復職|官復原職|回任"
 )
+_ZH_BENIGN_SURVEY_PREFIX = r"(?<!市場)(?<!問卷)(?<!民意)(?<!民調)(?<!滿意度)(?<!消費)(?<!消費者)(?<!產業)(?<!景氣)(?<!機構)(?<!外資)(?<!分析師)(?<!研究)(?<!薪資)(?<!就業)(?<!抽樣)(?<!線上)(?<!年度)"
+_ZH_BENIGN_SURVEY_SUFFIX = r"(?!顯示|指出|發現|報告|統計|數據|問卷|樣本)"
 
 # High-impact event regex patterns (whole-word, inflection & hyphen aware, no bare role or bare "returns"/"回歸")
 SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
     "TYPE_A_GOVERNANCE": (
         # English: unambiguous resignation/ouster/reinstatement terms
         _w(r"resign(?:s|ed|ing|ations?)|step(?:s|ped|ping)?[\s-]+down|oust(?:s|ed|ing|er)?|reinstat(?:e|es|ed|ing|ement)|proxy[\s-]+fight|boardroom[\s-]+battle"),
-        # English: executive role + transition/turmoil verb/noun in either order
+        # English: executive role + transition/quit/retire/turmoil verb/noun in either order
         _w(rf"(?:{_EN_ROLE}){_EN_WORD_GAP}(?:{_EN_TRANSITION})"),
         _w(rf"(?:{_EN_TRANSITION}){_EN_WORD_GAP}(?:{_EN_ROLE})"),
         # English: executive explicitly returning to leadership role
         _w(rf"(?:{_EN_ROLE})\s+return(?:s|ed|ing)?\s+(?:as\s+(?:{_EN_ROLE})|to\s+(?:helm|lead|office|role|board|post)|after\b)"),
         _w(rf"return(?:s|ed|ing)?\s+as\s+(?:{_EN_ROLE})"),
-        # Chinese: unambiguous governance transition terms
+        # Chinese: unambiguous governance transition terms (incl. 辭任)
         re.compile(rf"(?:{_ZH_TRANSITION_UNAMBIGUOUS})"),
+        # Chinese: executive role + 退休/離職/交棒/辭任 (requires role so 勞工退休/員工離職率 do not trigger)
+        re.compile(rf"{_ZH_ROLE}[^，。；\n]{{0,8}}(?:退休|離職|交棒|辭任)"),
+        re.compile(rf"(?:辭任|交棒)[^，。；\n]{{0,4}}{_ZH_ROLE}"),
         # Chinese: executive role + 回歸 / 重掌 (explicitly requires role, never matches 營收回歸)
         re.compile(rf"{_ZH_ROLE}[^，。；\n]{{0,4}}(?:回歸|重掌)"),
     ),
@@ -145,8 +151,17 @@ SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
         _w(r"recall(?:s|ed|ing)?"),
         _w(r"layoff(?:s)?|lay[\s-]+off(?:s)?|laid[\s-]+off"),
         _w(r"debt[\s-]+default|bond[\s-]+default|bankrupt(?:cy)?|insolven(?:cy|t)|delist(?:s|ed|ing)?"),
-        # Chinese: regulatory/legal/supply-chain fundamental shocks
-        re.compile(r"禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|調查|召回|檢調|搜索|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員"),
+        # Chinese: unambiguous regulatory/legal/supply-chain fundamental shocks
+        re.compile(r"禁令|制裁|出口管制|砍單|掉單|下修財測|財測下修|反壟斷|召回|檢調|約談|起訴|羈押|交保|掏空|假帳|財報不實|違約|下市|裁員"),
+        # Chinese G3b: enforcement/judicial 調查 (excludes 調查顯示、市場調查、問卷調查 etc.)
+        re.compile(r"調查局|調查官|調查站|調查處|(?:內部|司法|刑事|行政|專案|懲戒|反傾銷|雙反|301|337|國安|舞弊|弊案|內線交易|反壟斷)調查"),
+        re.compile(rf"(?:檢調|檢警|檢方|檢察官|法務部|金管會|公平會|證交所|櫃買中心|國稅局|海關|主管機關|監管機關|監管機構|執法機關|司法部|商務部|證監會|SEC|DOJ|FTC|歐盟|美方|警方|廉政署)[^，。；\n]{{0,6}}{_ZH_BENIGN_SURVEY_PREFIX}調查{_ZH_BENIGN_SURVEY_SUFFIX}"),
+        re.compile(rf"(?:遭|受|被|面臨|立案|啟動|展開|發動|接受|介入|捲入|列入|配合)[^，。；\n]{{0,4}}{_ZH_BENIGN_SURVEY_PREFIX}調查{_ZH_BENIGN_SURVEY_SUFFIX}"),
+        # Chinese G3b: enforcement raid 搜索 (excludes 搜索引擎、搜索廣告、搜索功能 etc.)
+        re.compile(r"搜索票|搜索令|突擊搜索|大動作搜索|兵分[^，。；\n]{0,4}搜索"),
+        re.compile(r"(?:檢調|檢警|檢方|檢察官|調查局|廉政署|警方|警察|司法|監管|主管機關|執法|海關|反壟斷|歐盟)[^，。；\n]{0,6}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)"),
+        re.compile(r"(?:遭|被)[^，。；\n]{0,4}搜索(?!引擎|廣告|業務|功能|結果|市場|量|市占)"),
+        re.compile(r"搜索[^，。；\n]{0,6}(?:公司|總部|辦公室|廠區|住處|處所|約談|查扣|帶回)"),
     ),
     "TYPE_C_MACRO_TARIFF": (
         _w(r"tariff(?:s)?"),
