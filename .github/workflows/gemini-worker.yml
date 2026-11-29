@@ -39,7 +39,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then echo "缺少 GEMINI_API_KEY secret" >&2; exit 1; fi
+          if [ -z "$GEMINI_API_KEY" ]; then echo "缺少 GEMINI_API_KEY secret" | tee "$RUNNER_TEMP/reason.txt" >&2; exit 1; fi
 
       - name: Write task prompt
         env:
@@ -68,10 +68,10 @@ jobs:
       - name: Scope guard
         run: |
           git add -A
-          if git diff --cached --quiet; then echo "Gemini 沒有改任何檔案" >&2; exit 1; fi
+          if git diff --cached --quiet; then echo "Gemini 沒有改任何檔案" | tee "$RUNNER_TEMP/reason.txt" >&2; exit 1; fi
           git diff --cached --name-status | tee "$RUNNER_TEMP/names.txt"
-          if grep -E '^[^\t]+\t(\.github/|acceptance/)' "$RUNNER_TEMP/names.txt"; then echo "動到 .github/ 或 acceptance/" >&2; exit 1; fi
-          if grep -E '^D' "$RUNNER_TEMP/names.txt"; then echo "刪除了檔案" >&2; exit 1; fi
+          if grep -E '^[^\t]+\t(\.github/|acceptance/)' "$RUNNER_TEMP/names.txt"; then echo "動到 .github/ 或 acceptance/" | tee "$RUNNER_TEMP/reason.txt" >&2; exit 1; fi
+          if grep -E '^D' "$RUNNER_TEMP/names.txt"; then echo "刪除了檔案" | tee "$RUNNER_TEMP/reason.txt" >&2; exit 1; fi
 
       - name: Run tests
         run: |
@@ -113,7 +113,7 @@ jobs:
             echo "gemini-worker 失敗。run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo '```'
-            for f in gemini.log names.txt tests.txt; do [ -f "$RUNNER_TEMP/$f" ] && { echo "== $f"; tail -n 25 "$RUNNER_TEMP/$f"; }; done
+            for f in reason.txt gemini.log names.txt tests.txt; do [ -f "$RUNNER_TEMP/$f" ] && { echo "== $f"; tail -n 25 "$RUNNER_TEMP/$f"; }; done
             echo '```'
           } > "$RUNNER_TEMP/fail.md"
           gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/fail.md"
