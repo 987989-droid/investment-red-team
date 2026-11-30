@@ -137,5 +137,27 @@ class QuoteFetchTests(unittest.TestCase):
         self.assertIsNotNone(res.error)
 
 
+    def test_stale_price_is_warning_not_error(self):
+        from unittest import mock
+        from cli import quote_fetch as qf
+
+        stale = qf.QuoteResult("etf", "0050.TW", "0050", 104.0, 0.97, "TWD", "2026-11-27",
+                               "yahoo-chart", "t", error="最新交易日收盤資料缺漏")
+        dead = qf.QuoteResult("tw", "2330.TW", "2330", None, None, "TWD", "N/A",
+                              "twse-mis", "t", error="TWSE 當日無成交價")
+        md = qf.render_markdown([stale, dead])
+        self.assertIn("104", md)
+        self.assertIn("⚠", md)
+        self.assertIn("Error (`TWSE", md)
+        self.assertIn("WARN", qf.render_table([stale]))
+        self.assertIn("ERR", qf.render_table([dead]))
+        with mock.patch.object(qf, "fetch_equity_quote", side_effect=[stale]), \
+                mock.patch("sys.stdout"):
+            self.assertEqual(qf.main(["--etf", "0050.TW"]), 0)
+        with mock.patch.object(qf, "fetch_equity_quote", side_effect=[dead, stale]), \
+                mock.patch("sys.stdout"):
+            self.assertEqual(qf.main(["--tw", "2330", "--etf", "0050.TW"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
