@@ -352,5 +352,28 @@ class MarketIntelTests(unittest.TestCase):
                     self.assertNotIn(lookaround, pat.pattern, f"Lookaround exclusion list in: {pat.pattern}")
 
 
+    def test_g3d_survey_noun_use_and_full_agency_names(self):
+        for benign in (
+            "商務部調查顯示零售銷售回溫",
+            "主管機關調查顯示保險滲透率上升",
+            "該公司被調查機構評為最佳雇主",
+            "研究機構展開調查，訪問五百家企業",
+            "被搜索次數最多的關鍵字是AI",
+            "金管會調查報告指出數位帳戶成長",
+            "被調查者多數看好下半年",
+        ):
+            self.assertNotIn("TYPE_B_FUNDAMENTAL_SHOCK", detect_event_tags(benign), f"False shock for: {benign}")
+
+        for shock in (
+            "公司遭美國聯邦貿易委員會調查",
+            "被新加坡金融管理局調查",
+            "美國政府對該公司展開調查",
+            "檢方調查發現資金流向不明",
+            "公司遭調查引發股價波動",
+            "董事長住處遭搜索的消息曝光",
+        ):
+            self.assertIn("TYPE_B_FUNDAMENTAL_SHOCK", detect_event_tags(shock), f"Missed shock for: {shock}")
+
+
 if __name__ == "__main__":
     unittest.main()

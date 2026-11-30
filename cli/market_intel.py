@@ -136,7 +136,7 @@ _ZH_AGENCY = rf"(?:{_ZH_ENFORCER}|{_ZH_REGULATOR})"
 # Adverbs / time words that may sit between an agency subject and its action
 _ZH_PROBE_ADV = (
     r"已經|已|正在|正|將會|將|也|亦|再度|再次|再|首度|首次|隨即|立即|主動|持續|全面|深入|擴大|大舉|連夜|同步|聯手"
-    r"|日前|近日|稍早|今天|今日|今|昨天|昨日|昨|上週|本週|分頭|兵分[多兩二三四五六七八九十數0-9]+路"
+    r"|日前|近日|稍早|今天|今日|今|昨天|昨日|昨|上週|本週|目前|隨後|分頭|兵分[多兩二三四五六七八九十數0-9]+路"
 )
 # Action verbs that make 調查／搜索 the predicate of an agency
 _ZH_PROBE_VERB = r"展開|啟動|立案|發動|介入|進行|著手|開始|宣布|宣佈|決定|重啟|正式|依法"
@@ -149,6 +149,30 @@ _ZH_PROBE_MOD = (
     r"|貪汙|貪污|洗錢"
 )
 _ZH_PROBE_TARGET = r"(?:調查|搜索)"
+# G3d: governments / oversight bodies that may launch a probe (only used as the subject of 展開／啟動／立案／發動＋調查)
+_ZH_PROBE_GOV = (
+    r"美國|中國|中方|陸方|日本|韓國|英國|德國|法國|印度|歐洲|我國|政府|當局|官方|國會|參議院|眾議院|董事會|審計委員會"
+)
+# G3d: generic institution suffixes after 遭／被 (遭美國聯邦貿易委員會調查、被新加坡金融管理局搜索)
+_ZH_INSTITUTION_SUFFIX = r"(?:委員會|管理局|交易所|機關|法院|政府|當局|部|署|局|廳|院)"
+# G3d: noun / statistical use of 調查／搜索. Before the G3c structures run, the 調查／搜索 inside these spans is
+# replaced by a neutral mark, so 商務部調查顯示…、被調查機構評為…、被搜索次數最多… never form an enforcement
+# structure. This is a pre-processing step on the text; the TYPE_B structures themselves stay lookaround-free.
+_ZH_SURVEY_NOUN_USE = re.compile(
+    r"調查((?:報告|結果)?(?:顯示|指出)|數據|統計|機構|樣本|問卷"
+    r"|(?:者|對象)(?:中|多數|普遍|約|近|逾|超過|[0-9０-９一二三四五六七八九十百千兩半]))"
+)
+_ZH_SEARCH_NOUN_USE = re.compile(
+    r"搜索(的?(?:次數|頻率|頻次|量|排名|熱度|趨勢|引擎|關鍵字|關鍵詞|字詞|指數|結果|最多|最高|最頻繁))"
+)
+_ZH_NEUTRAL_MARK = "〓"
+
+
+def _neutralise_zh_noun_use(text: str) -> str:
+    """G3d: mark survey / search-statistic uses of 調查／搜索 so they cannot match the enforcement structures."""
+    text = _ZH_SURVEY_NOUN_USE.sub(_ZH_NEUTRAL_MARK + r"\1", text)
+    return _ZH_SEARCH_NOUN_USE.sub(_ZH_NEUTRAL_MARK + r"\1", text)
+
 
 # High-impact event regex patterns (whole-word, inflection & hyphen aware, no bare role or bare "returns"/"回歸")
 SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
@@ -196,12 +220,21 @@ SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
         re.compile(rf"{_ZH_AGENCY}{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
         #     agency + target/location: 檢調赴總部搜索、SEC對特斯拉調查、金管會對該公司展開調查
         #     (regulators additionally need an explicit action verb in this longer form)
-        re.compile(rf"(?:{_ZH_ENFORCER})(?:{_ZH_PROBE_ADV})*{_ZH_PROBE_PREP}{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
-        re.compile(rf"(?:{_ZH_REGULATOR})(?:{_ZH_PROBE_ADV})*{_ZH_PROBE_PREP}{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_PROBE_CONN}*(?:{_ZH_PROBE_VERB}){_ZH_PROBE_TARGET}"),
+        re.compile(rf"(?:{_ZH_ENFORCER}){_ZH_PROBE_CONN}*{_ZH_PROBE_PREP}{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
+        re.compile(rf"(?:{_ZH_REGULATOR}|{_ZH_PROBE_GOV}){_ZH_PROBE_CONN}*{_ZH_PROBE_PREP}{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_PROBE_CONN}*(?:{_ZH_PROBE_VERB}){_ZH_PROBE_TARGET}"),
         # (c) passive 遭／被 (+ optional agency) + 調查／搜索: 遭檢方調查、住處遭搜索、被美國商務部調查
-        re.compile(rf"(?:遭|被)(?:到|受)?(?:[\u4e00-\u9fffA-Za-z]{{0,4}}?{_ZH_AGENCY})?{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"),
+        #     G3d: the agency may also be a full name ending in an institution suffix (遭美國聯邦貿易委員會調查)
+        re.compile(
+            rf"(?:遭|被)(?:到|受)?(?:[\u4e00-\u9fffA-Za-z]{{0,4}}?{_ZH_AGENCY}|{_ZH_CLAUSE_CHAR}{{1,12}}?{_ZH_INSTITUTION_SUFFIX})?"
+            rf"{_ZH_PROBE_CONN}*{_ZH_PROBE_TARGET}"
+        ),
         #     launch verbs + 調查: 展開調查、啟動反傾銷調查、立案調查、發動對該公司的調查
-        re.compile(rf"(?:展開|啟動|立案|發動)了?(?:對{_ZH_CLAUSE_CHAR}{{1,12}}?的)?(?:全面|深入|正式|初步|獨立|相關|{_ZH_PROBE_MOD})?調查"),
+        #     G3d: the launcher must be clause start, an agency / government, or a passive marker,
+        #     so 研究機構展開調查（a survey）does not count
+        re.compile(
+            rf"(?:^|[，。；,;：:！？!?\s「『（(]|{_ZH_AGENCY}|{_ZH_PROBE_GOV}|遭|被|對此|就此|針對此事)(?:{_ZH_PROBE_ADV})*"
+            rf"(?:展開|啟動|立案|發動)了?(?:對{_ZH_CLAUSE_CHAR}{{1,12}}?的)?(?:全面|深入|正式|初步|獨立|相關|{_ZH_PROBE_MOD})?調查"
+        ),
     ),
     "TYPE_C_MACRO_TARIFF": (
         _w(r"tariff(?:s)?"),
@@ -487,6 +520,7 @@ def classify_publisher_tier(source_name: str) -> Optional[str]:
 def detect_event_tags(text: str) -> List[str]:
     """Match event shock / reversal phrases using whole-word & morphological patterns."""
     tags: List[str] = []
+    text = _neutralise_zh_noun_use(text)
     for tag, patterns in SHOCK_PATTERNS.items():
         if any(pat.search(text) for pat in patterns):
             tags.append(tag)
