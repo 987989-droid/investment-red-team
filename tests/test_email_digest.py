@@ -113,5 +113,22 @@ class EmailDigestTests(unittest.TestCase):
             self.assertIn(quotes[0].trade_date, html_out)
 
 
+    def test_stale_price_shows_price_with_warning(self):
+        from cli.quote_fetch import QuoteResult
+
+        stale = QuoteResult("etf", "0050.TW", "0050", 104.0, 0.97, "TWD", "2026-11-27",
+                            "yahoo-chart", "t", error="最新交易日收盤資料缺漏")
+        dead = QuoteResult("tw", "2330.TW", "2330", None, None, "TWD", "N/A",
+                           "twse-mis", "t", error="TWSE 當日無成交價")
+        text = render_digest_text([], [stale, dead], [], "now")
+        self.assertIn("104", text)
+        self.assertIn("⚠", text)
+        self.assertIn("ERR (TWSE", text)
+        page = render_digest_html([], [stale, dead], [], "now")
+        self.assertIn("104", page)
+        self.assertIn("⚠", page)
+        self.assertEqual(page.count(">Error<"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

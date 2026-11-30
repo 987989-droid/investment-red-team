@@ -471,7 +471,7 @@ def render_table(quotes: Iterable[QuoteResult]) -> str:
             format_change(q.change_pct),
             q.currency,
             q.source,
-            "OK" if not q.error else f"ERR: {q.error[:40]}",
+            "OK" if not q.error else (f"ERR: {q.error[:40]}" if q.price is None else f"WARN: {q.error[:40]}"),
         ]
         for q in rows
     ]
@@ -496,7 +496,12 @@ def render_markdown(quotes: Iterable[QuoteResult]) -> str:
         "| :--- | :--- | :--- | :---: | ---: | ---: | :---: | :--- |",
     ]
     for q in rows:
-        status = format_price(q.price) if not q.error else f"Error (`{q.error}`)"
+        if q.price is None:
+            status = f"Error (`{q.error or 'no price'}`)"
+        elif q.error:
+            status = f"{format_price(q.price)} ⚠ (`{q.error}`)"
+        else:
+            status = format_price(q.price)
         lines.append(
             f"| `{q.market}` | **{q.symbol}** | {q.name} | `{q.trade_date}` | {status} | {format_change(q.change_pct)} | {q.currency} | `{q.source}` |"
         )
@@ -561,7 +566,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         print(output)
 
-    has_error = any(q.error for q in quotes)
+    # Exit 1 only when a quote has no usable price; a stale-but-valid price
+    # (e.g. latest daily close missing) is a warning, not a failure.
+    has_error = any(q.price is None for q in quotes)
     return 1 if has_error else 0
 
 

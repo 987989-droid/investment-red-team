@@ -271,7 +271,12 @@ def render_digest_text(
     if quotes:
         lines.append("[1] 跨市場即時公開報價快照")
         for q in quotes:
-            price_str = format_price(q.price) if not q.error else f"ERR ({q.error})"
+            if q.price is None:
+                price_str = f"ERR ({q.error or 'no price'})"
+            elif q.error:
+                price_str = f"{format_price(q.price)} ⚠({q.error})"
+            else:
+                price_str = format_price(q.price)
             lines.append(
                 f"  - [{q.market.upper()}] {q.symbol} ({q.name}) [交易日: {q.trade_date}]: {price_str} {q.currency} | {format_change(q.change_pct)}"
             )
@@ -320,7 +325,15 @@ def render_digest_html(
     quote_rows = []
     for q in quotes:
         chg_color = "#16a34a" if (q.change_pct or 0) > 0 else ("#dc2626" if (q.change_pct or 0) < 0 else "#64748b")
-        price_str = html.escape(format_price(q.price)) if not q.error else f"<span style='color:#dc2626'>Error</span>"
+        if q.price is None:
+            price_str = "<span style='color:#dc2626'>Error</span>"
+        elif q.error:
+            price_str = (
+                f"{html.escape(format_price(q.price))} "
+                f"<span style='color:#d97706;font-size:12px;' title='{html.escape(q.error, quote=True)}'>⚠</span>"
+            )
+        else:
+            price_str = html.escape(format_price(q.price))
         quote_rows.append(
             f"<tr>"
             f"<td style='padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;'>{html.escape(q.market.upper())}</td>"
