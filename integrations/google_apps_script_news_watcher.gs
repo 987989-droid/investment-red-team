@@ -11,6 +11,8 @@
  *    - G2c：英文職稱與動詞間容許逗號、括號與年齡／數字（CFO, 58, retires）；中文同一分句內（不跨 ，。；）12 字內。
  *    - G3c：中文「調查」「搜索」只認白名單結構：(a) 固定複合詞（調查局、搜索票、反傾銷調查）；
  *      (b) 執法或監管機關為主詞；(c) 遭／被＋調查／搜索，或 展開／啟動／立案／發動＋調查。
+ *    - G3d：調查／搜索 當名詞或統計用語（調查顯示、調查機構、被搜索次數）先中和再判；展開／啟動＋調查 的發起者
+ *      須為分句開頭、機關／政府或被動標記；遭／被 後可接以委員會、管理局、部、署等結尾的機關全名。
  * 4. G4：先對全部新聞完成過濾與排序（Tier-1 -> 命中事件 -> 最新），最後才截量。
  * 5. 僅提供客觀事件與風險摘要，不輸出買賣行動指令。
  *
@@ -79,7 +81,7 @@ const ZH_REGULATOR =
 const ZH_AGENCY = `(?:${ZH_ENFORCER}|${ZH_REGULATOR})`;
 const ZH_PROBE_ADV =
   "已經|已|正在|正|將會|將|也|亦|再度|再次|再|首度|首次|隨即|立即|主動|持續|全面|深入|擴大|大舉|連夜|同步|聯手" +
-  "|日前|近日|稍早|今天|今日|今|昨天|昨日|昨|上週|本週|分頭|兵分[多兩二三四五六七八九十數0-9]+路";
+  "|日前|近日|稍早|今天|今日|今|昨天|昨日|昨|上週|本週|目前|隨後|分頭|兵分[多兩二三四五六七八九十數0-9]+路";
 const ZH_PROBE_VERB = "展開|啟動|立案|發動|介入|進行|著手|開始|宣布|宣佈|決定|重啟|正式|依法";
 const ZH_PROBE_CONN = `(?:${ZH_PROBE_ADV}|${ZH_PROBE_VERB})`;
 const ZH_PROBE_PREP = "(?:對|針對|就|赴|前往|到|至|進入|直搗)";
@@ -87,6 +89,24 @@ const ZH_PROBE_MOD =
   "刑事|司法|行政|內部|專案|懲戒|反傾銷|反補貼|反壟斷|反托拉斯|雙反|301|337|232|國安|舞弊|弊案|內線交易|不法|違規" +
   "|貪汙|貪污|洗錢";
 const ZH_PROBE_TARGET = "(?:調查|搜索)";
+// G3d：可作為 展開／啟動／立案／發動＋調查 主詞的政府與監督單位
+const ZH_PROBE_GOV =
+  "美國|中國|中方|陸方|日本|韓國|英國|德國|法國|印度|歐洲|我國|政府|當局|官方|國會|參議院|眾議院|董事會|審計委員會";
+// G3d：遭／被 後面機關全名的通用字尾（遭美國聯邦貿易委員會調查）
+const ZH_INSTITUTION_SUFFIX = "(?:委員會|管理局|交易所|機關|法院|政府|當局|部|署|局|廳|院)";
+// G3d：調查／搜索 當名詞或統計用語時先中和（前處理；TYPE_B 規則本身仍不用 lookaround）
+const ZH_SURVEY_NOUN_USE = new RegExp(
+  "調查((?:報告|結果)?(?:顯示|指出)|數據|統計|機構|樣本|問卷" +
+  "|(?:者|對象)(?:中|多數|普遍|約|近|逾|超過|[0-9０-９一二三四五六七八九十百千兩半]))", "g");
+const ZH_SEARCH_NOUN_USE = new RegExp(
+  "搜索(的?(?:次數|頻率|頻次|量|排名|熱度|趨勢|引擎|關鍵字|關鍵詞|字詞|指數|結果|最多|最高|最頻繁))", "g");
+const ZH_NEUTRAL_MARK = "〓";
+
+function neutraliseZhNounUse_(text) {
+  return String(text)
+    .replace(ZH_SURVEY_NOUN_USE, ZH_NEUTRAL_MARK + "$1")
+    .replace(ZH_SEARCH_NOUN_USE, ZH_NEUTRAL_MARK + "$1");
+}
 
 const EVENT_PATTERNS = {
   TYPE_A_GOVERNANCE: [
@@ -119,11 +139,13 @@ const EVENT_PATTERNS = {
     new RegExp(`調查局|調查官|調查站|調查處|搜索票|搜索令|搜索扣押|突擊搜索|大動作搜索|兵分[多兩二三四五六七八九十數0-9]+路搜索|(?:${ZH_PROBE_MOD})調查`),
     // G3c (b) 執法或監管機關為主詞
     new RegExp(`${ZH_AGENCY}${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
-    new RegExp(`(?:${ZH_ENFORCER})(?:${ZH_PROBE_ADV})*${ZH_PROBE_PREP}${ZH_CLAUSE_CHAR}{1,12}?${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
-    new RegExp(`(?:${ZH_REGULATOR})(?:${ZH_PROBE_ADV})*${ZH_PROBE_PREP}${ZH_CLAUSE_CHAR}{1,12}?${ZH_PROBE_CONN}*(?:${ZH_PROBE_VERB})${ZH_PROBE_TARGET}`),
+    new RegExp(`(?:${ZH_ENFORCER})${ZH_PROBE_CONN}*${ZH_PROBE_PREP}${ZH_CLAUSE_CHAR}{1,12}?${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
+    new RegExp(`(?:${ZH_REGULATOR}|${ZH_PROBE_GOV})${ZH_PROBE_CONN}*${ZH_PROBE_PREP}${ZH_CLAUSE_CHAR}{1,12}?${ZH_PROBE_CONN}*(?:${ZH_PROBE_VERB})${ZH_PROBE_TARGET}`),
     // G3c (c) 遭／被＋調查／搜索；展開／啟動／立案／發動＋調查
-    new RegExp(`(?:遭|被)(?:到|受)?(?:[\\u4e00-\\u9fffA-Za-z]{0,4}?${ZH_AGENCY})?${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
-    new RegExp(`(?:展開|啟動|立案|發動)了?(?:對${ZH_CLAUSE_CHAR}{1,12}?的)?(?:全面|深入|正式|初步|獨立|相關|${ZH_PROBE_MOD})?調查`)
+    // G3d：機關全名以通用字尾結尾亦可（遭美國聯邦貿易委員會調查）
+    new RegExp(`(?:遭|被)(?:到|受)?(?:[\\u4e00-\\u9fffA-Za-z]{0,4}?${ZH_AGENCY}|${ZH_CLAUSE_CHAR}{1,12}?${ZH_INSTITUTION_SUFFIX})?${ZH_PROBE_CONN}*${ZH_PROBE_TARGET}`),
+    // G3d：發起者須為分句開頭、機關／政府或被動標記（研究機構展開調查 不算）
+    new RegExp(`(?:^|[，。；,;：:！？!?\\s「『（(]|${ZH_AGENCY}|${ZH_PROBE_GOV}|遭|被|對此|就此|針對此事)(?:${ZH_PROBE_ADV})*(?:展開|啟動|立案|發動)了?(?:對${ZH_CLAUSE_CHAR}{1,12}?的)?(?:全面|深入|正式|初步|獨立|相關|${ZH_PROBE_MOD})?調查`)
   ],
   TYPE_C_MACRO_TARIFF: [
     asciiWordRe_("tariff(?:s)?"),
@@ -167,6 +189,7 @@ function classifyTier_(sourceOnly) {
 
 function detectEventTags_(headline) {
   const tags = [];
+  headline = neutraliseZhNounUse_(headline);
   Object.keys(EVENT_PATTERNS).forEach(tag => {
     if (EVENT_PATTERNS[tag].some(re => re.test(headline))) {
       tags.push(tag);
@@ -403,7 +426,15 @@ function testRulesLocally() {
     ["G3c 辦公室被搜索 判利空", detectEventTags_("總經理辦公室被搜索").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
     ["G3c 機關為主詞 判利空", detectEventTags_("警方昨天搜索工廠").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
     ["G3c 立案調查 判利空", detectEventTags_("商務部立案調查進口晶片").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
-    ["G3c 搜索票 判利空", detectEventTags_("法院核發搜索票").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
+    ["G3c 搜索票 判利空", detectEventTags_("法院核發搜索票").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 商務部調查顯示 不判利空", !detectEventTags_("商務部調查顯示零售銷售回溫").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 主管機關調查顯示 不判利空", !detectEventTags_("主管機關調查顯示保險滲透率上升").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 被調查機構評為 不判利空", !detectEventTags_("該公司被調查機構評為最佳雇主").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 研究機構展開調查 不判利空", !detectEventTags_("研究機構展開調查，訪問五百家企業").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 被搜索次數 不判利空", !detectEventTags_("被搜索次數最多的關鍵字是AI").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 遭機關全名調查 判利空", detectEventTags_("公司遭美國聯邦貿易委員會調查").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 政府展開調查 判利空", detectEventTags_("美國政府對該公司展開調查").includes("TYPE_B_FUNDAMENTAL_SHOCK")],
+    ["G3d 檢方調查發現 判利空", detectEventTags_("檢方調查發現資金流向不明").includes("TYPE_B_FUNDAMENTAL_SHOCK")]
   ];
 
   const ranked = filterAndRankItems_(
