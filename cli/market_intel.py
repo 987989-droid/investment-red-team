@@ -582,6 +582,12 @@ def parse_google_news_rss(
         if source_name and clean_headline.endswith(f" - {source_name}"):
             clean_headline = clean_headline[: -(len(source_name) + 3)].strip()
 
+        clean_lower = clean_headline.lower()
+        if "stock price, news, quote and history" in clean_lower or "interactive stock chart" in clean_lower:
+            continue
+        if re.search(r'\b[A-Z]{1,6}\d{6}[CP]\d{8}\b', clean_headline):
+            continue
+
         tags = detect_event_tags(clean_headline)
         candidates.append(
             (

@@ -87,6 +87,65 @@ class MarketIntelTests(unittest.TestCase):
         # "Bank" and "software" must NOT trigger "ban" or "war"
         self.assertEqual(by_source["Bloomberg"].event_tags, [])
 
+    def test_g11_quote_and_option_pages_are_filtered_out(self):
+        ref_now = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
+        sample_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>AAPL Dec 2026 307.500 call (AAPL261202C00307500) stock price, news, quote and history - Yahoo Finance</title>
+    <link>https://example.com/aapl-call</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+  <item>
+    <title>Some fake option XYZ123456P12345678 - Yahoo Finance</title>
+    <link>https://example.com/xyz-put</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+  <item>
+    <title>Stock price, news, quote and history for AAPL - Yahoo Finance</title>
+    <link>https://example.com/aapl-quote</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+  <item>
+    <title>Interactive stock chart for AAPL - Yahoo Finance</title>
+    <link>https://example.com/aapl-chart</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+  <item>
+    <title>Genuine Apple news without quote words - Yahoo Finance</title>
+    <link>https://example.com/aapl-news</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+</channel></rss>"""
+        items = parse_google_news_rss(sample_xml, query="AAPL", max_age_days=3, now_utc=ref_now)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].title, "Genuine Apple news without quote words - Yahoo Finance")
+
+    def test_g11_genuine_news_with_quote_words_are_kept(self):
+        ref_now = datetime(2026, 11, 28, 12, 0, 0, tzinfo=timezone.utc)
+        sample_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>Earnings call: AAPL options look good as call and put volume increases - Yahoo Finance</title>
+    <link>https://example.com/aapl-genuine-1</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+  <item>
+    <title>AAPL stock price surges after interactive event - Yahoo Finance</title>
+    <link>https://example.com/aapl-genuine-2</link>
+    <pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate>
+    <source>Yahoo Finance</source>
+  </item>
+</channel></rss>"""
+        items = parse_google_news_rss(sample_xml, query="AAPL", max_age_days=3, now_utc=ref_now)
+        self.assertEqual(len(items), 2)
+
     def test_technical_snapshot_records_exchange_trade_date(self):
         # 2026-11-27 05:30:00 UTC = 1795757400; Taipei (+28800s) -> 2026-11-27
         payload = {

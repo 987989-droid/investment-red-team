@@ -214,6 +214,16 @@ function filterAndRankItems_(rssItems, nowMs, maxItems) {
     if (news.source && cleanTitle.endsWith(suffix)) {
       cleanTitle = cleanTitle.slice(0, -suffix.length).trim();
     }
+
+    const cleanLower = cleanTitle.toLowerCase();
+    if (cleanLower.includes("stock price, news, quote and history") || 
+        cleanLower.includes("interactive stock chart")) {
+      return;
+    }
+    if (/\\b[A-Z]{1,6}\\d{6}[CP]\\d{8}\\b/.test(cleanTitle)) {
+      return;
+    }
+
     const eventTags = detectEventTags_(cleanTitle);
     filtered.push({
       tier: tier,
