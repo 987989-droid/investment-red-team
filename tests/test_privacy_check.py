@@ -81,7 +81,7 @@ class PrivacyCheckTests(unittest.TestCase):
             f1 = root / "clean.txt"
             f1.write_text("Hello World", encoding="utf-8")
             f2 = root / "leak.txt"
-            f2.write_text("券商帳號: 1234567890\n", encoding="utf-8")
+            f2.write_text("券商帳號: " + "1234567890\n", encoding="utf-8")
             
             findings = run_scan([f1, f2], root)
             self.assertEqual(len(findings), 1)
