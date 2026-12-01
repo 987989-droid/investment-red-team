@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 from cli.quote_fetch import (
     generate_mock_quotes,
@@ -157,6 +158,79 @@ class QuoteFetchTests(unittest.TestCase):
         with mock.patch.object(qf, "fetch_equity_quote", side_effect=[dead, stale]), \
                 mock.patch("sys.stdout"):
             self.assertEqual(qf.main(["--tw", "2330", "--etf", "0050.TW"]), 1)
+
+    def test_utc_now_iso(self):
+        from cli.quote_fetch import utc_now_iso
+        self.assertRegex(utc_now_iso(), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    def test_unix_ts_to_trade_date(self):
+        from cli.quote_fetch import unix_ts_to_trade_date
+        self.assertEqual(unix_ts_to_trade_date(0), "N/A")
+        self.assertEqual(unix_ts_to_trade_date(None), "N/A")
+        self.assertEqual(unix_ts_to_trade_date(1795813200, -18000), "2026-11-27")
+
+    def test_format_price(self):
+        from cli.quote_fetch import format_price
+        self.assertEqual(format_price(None), "N/A")
+        self.assertEqual(format_price(100.0), "100.00")
+        self.assertEqual(format_price(99.9999), "99.9999")
+        self.assertEqual(format_price(1.0), "1")
+        self.assertEqual(format_price(0.999999), "0.999999")
+        self.assertEqual(format_price(150.1234), "150.12")
+        self.assertEqual(format_price(10.12345), "10.1235")
+        self.assertEqual(format_price(0.0012345), "0.001234")
+        self.assertEqual(format_price(10.0), "10")
+
+    def test_format_change(self):
+        from cli.quote_fetch import format_change
+        self.assertEqual(format_change(None), "N/A")
+        self.assertEqual(format_change(1.234), "+1.23%")
+        self.assertEqual(format_change(-1.234), "-1.23%")
+        self.assertEqual(format_change(0.0), "0.00%")
+
+    @mock.patch("urllib.request.urlopen")
+    def test_fetch_yahoo_quote(self, mock_urlopen):
+        from cli.quote_fetch import fetch_yahoo_quote
+        mock_resp = mock.MagicMock()
+        mock_resp.read.return_value = b'{"chart": {"result": [{"meta": {"symbol": "AAPL", "regularMarketPrice": 150.0}, "timestamp": [1795813200], "indicators": {"quote": [{"close": [150.0]}]}}]}}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+        res = fetch_yahoo_quote("AAPL", "us")
+        self.assertEqual(res.symbol, "AAPL")
+        self.assertEqual(res.price, 150.0)
+
+    @mock.patch("urllib.request.urlopen")
+    def test_fetch_stooq_fallback(self, mock_urlopen):
+        from cli.quote_fetch import fetch_stooq_fallback
+        mock_resp = mock.MagicMock()
+        mock_resp.read.return_value = b"Symbol,Date,Time,Open,High,Low,Close,Volume\nAAPL.US,2026-11-27,22:00:00,149.0,151.0,148.0,150.0,10000\n"
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+        res = fetch_stooq_fallback("AAPL", "us")
+        self.assertEqual(res.symbol, "AAPL")
+        self.assertEqual(res.price, 150.0)
+        self.assertEqual(res.change_pct, 0.67)
+        self.assertEqual(res.trade_date, "2026-11-27")
+
+        mock_resp.read.return_value = b"Symbol,Date,Time,Open,High,Low,Close,Volume\nAAPL.US,N/D,N/D,N/D,N/D,N/D,150.0,N/D\n"
+        res_nd = fetch_stooq_fallback("AAPL", "us")
+        self.assertEqual(res_nd.symbol, "AAPL")
+        self.assertEqual(res_nd.price, 150.0)
+        self.assertIsNone(res_nd.change_pct)
+        self.assertEqual(res_nd.trade_date, "N/A")
+
+    @mock.patch("urllib.request.urlopen")
+    def test_fetch_crypto_quotes(self, mock_urlopen):
+        from cli.quote_fetch import fetch_crypto_quotes
+        mock_resp = mock.MagicMock()
+        mock_resp.read.return_value = b'{"bitcoin": {"usd": 90000.0, "usd_24h_change": 5.0, "last_updated_at": 1795813200}}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+        res = fetch_crypto_quotes(["btc"])
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0].symbol, "BITCOIN")
+        self.assertEqual(res[0].price, 90000.0)
+        self.assertEqual(res[0].change_pct, 5.0)
 
 
 if __name__ == "__main__":

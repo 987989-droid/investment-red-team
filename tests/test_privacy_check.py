@@ -67,6 +67,27 @@ class PrivacyCheckTests(unittest.TestCase):
             self.assertEqual(len(scan_file(leaked_file, root)), 1)
             self.assertEqual(main(["--root", str(root), "--all"]), 1)
 
+    def test_mask_snippet(self):
+        from cli.privacy_check import _mask_snippet
+        self.assertEqual(_mask_snippet("Secret is 1234567", "1234567"), "Secret is 123***67")
+        self.assertEqual(_mask_snippet("Secret is 123456", "123456"), "Secret is ***")
+        self.assertEqual(_mask_snippet("Secret is 12345", "12345"), "Secret is ***")
+        self.assertEqual(_mask_snippet("My email is test@example.com", "test@example.com"), "My email is tes***om")
+
+    def test_run_scan(self):
+        from cli.privacy_check import run_scan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            f1 = root / "clean.txt"
+            f1.write_text("Hello World", encoding="utf-8")
+            f2 = root / "leak.txt"
+            f2.write_text("券商帳號: 1234567890\n", encoding="utf-8")
+            
+            findings = run_scan([f1, f2], root)
+            self.assertEqual(len(findings), 1)
+            self.assertEqual(findings[0].rule, "labeled-account-number")
+            self.assertEqual(findings[0].path, "leak.txt")
+
 
 if __name__ == "__main__":
     unittest.main()
