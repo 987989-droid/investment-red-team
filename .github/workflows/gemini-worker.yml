@@ -70,8 +70,21 @@ jobs:
           : > "$RUNNER_TEMP/model_errors.txt"
           for model in pro flash flash-lite; do
             echo "== 模型 ${model}" | tee -a "$RUNNER_TEMP/gemini.log"
-            gemini -m "$model" --approval-mode yolo -p "$(cat "$RUNNER_TEMP/task.md")" > "$RUNNER_TEMP/gemini_${model}.log" 2>&1
+            # -o json：結束時輸出 stats（各模型請求數與 token 數），寫進 usage.txt 供驗收估算花費
+            gemini -m "$model" --approval-mode yolo -o json -p "$(cat "$RUNNER_TEMP/task.md")" > "$RUNNER_TEMP/out_${model}.json" 2> "$RUNNER_TEMP/gemini_${model}.log"
             rc=$?
+            cat "$RUNNER_TEMP/out_${model}.json" >> "$RUNNER_TEMP/gemini_${model}.log"
+            python3 -c 'import json,sys
+          lab, p = sys.argv[1], sys.argv[2]
+          try:
+              ms = json.load(open(p))["stats"]["models"]
+          except Exception as e:
+              print(f"{lab}：無用量統計（{type(e).__name__}）"); sys.exit(0)
+          for n, m in ms.items():
+              t = m.get("tokens", {}); r = m.get("api", {}).get("totalRequests")
+              k = [t.get(x) for x in ("prompt", "cached", "candidates", "thoughts", "total")]
+              print("%s：%s 請求 %s・輸入 %s（快取 %s）・輸出 %s・思考 %s・合計 %s" % (lab, n, r, *k))
+          ' "$model" "$RUNNER_TEMP/out_${model}.json" >> "$RUNNER_TEMP/usage.txt" 2>&1 || true
             cat "$RUNNER_TEMP/gemini_${model}.log" >> "$RUNNER_TEMP/gemini.log"
             [ $rc -eq 0 ] && { echo "${model} 完成" | tee -a "$RUNNER_TEMP/model_errors.txt"; break; }
             err=$(grep -m1 -oE 'status: [0-9]{3}|Quota exceeded for metric[^,]*|prepayment credits are depleted|high demand' "$RUNNER_TEMP/gemini_${model}.log" | head -n 1)
@@ -116,6 +129,11 @@ jobs:
             echo '```'
             grep -E '^(Ran |OK|FAILED)' "$RUNNER_TEMP/tests.txt" | tail -n 5
             echo '```'
+            echo
+            echo 'Gemini 用量（token）：'
+            echo '```'
+            cat "$RUNNER_TEMP/usage.txt" 2>/dev/null || echo "無用量統計"
+            echo '```'
           } > "$RUNNER_TEMP/done.md"
           gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/done.md"
 
@@ -129,7 +147,7 @@ jobs:
             echo "gemini-worker 失敗。run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo '```'
-            for f in reason.txt gemini.log names.txt tests.txt; do [ -f "$RUNNER_TEMP/$f" ] && { echo "== $f"; tail -n 25 "$RUNNER_TEMP/$f"; }; done
+            for f in reason.txt usage.txt gemini.log names.txt tests.txt; do [ -f "$RUNNER_TEMP/$f" ] && { echo "== $f"; tail -n 25 "$RUNNER_TEMP/$f"; }; done
             echo '```'
           } > "$RUNNER_TEMP/fail.md"
           gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/fail.md"
