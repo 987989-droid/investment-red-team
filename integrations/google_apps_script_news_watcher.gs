@@ -220,7 +220,7 @@ function filterAndRankItems_(rssItems, nowMs, maxItems) {
         cleanLower.includes("interactive stock chart")) {
       return;
     }
-    if (/\\b[A-Z]{1,6}\\d{6}[CP]\\d{8}\\b/.test(cleanTitle)) {
+    if (/\b[A-Z]{1,6}\d{6}[CP]\d{8}\b/.test(cleanTitle)) {
       return;
     }
 
