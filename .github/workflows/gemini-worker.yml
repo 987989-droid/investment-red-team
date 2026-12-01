@@ -107,6 +107,9 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.txt"
           test "${PIPESTATUS[0]}" -eq 0
+          # 與 CI 相同的全 repo 隱私掃描（2026/12/1 TASK-005 合併後 CI 因測試字面值被擋而補）
+          python3 -m cli.privacy_check --all 2>&1 | tee -a "$RUNNER_TEMP/tests.txt"
+          test "${PIPESTATUS[0]}" -eq 0
 
       - name: Push branch and report
         env:
