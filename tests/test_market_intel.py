@@ -433,6 +433,69 @@ class MarketIntelTests(unittest.TestCase):
         ):
             self.assertIn("TYPE_B_FUNDAMENTAL_SHOCK", detect_event_tags(shock), f"Missed shock for: {shock}")
 
+    def test_parse_rss_datetime(self):
+        from cli.market_intel import parse_rss_datetime
+        
+        self.assertIsNone(parse_rss_datetime(""))
+        self.assertIsNone(parse_rss_datetime("invalid format"))
+        
+        dt1 = parse_rss_datetime("Fri, 27 Nov 2026 08:00:00 GMT")
+        self.assertEqual(dt1, datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc))
+        self.assertEqual(dt1.tzinfo, timezone.utc)
+        
+        dt2 = parse_rss_datetime("2026-11-27T08:00:00Z")
+        self.assertEqual(dt2, datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc))
+        self.assertEqual(dt2.tzinfo, timezone.utc)
+
+        dt3 = parse_rss_datetime("Fri, 27 Nov 2026 08:00:00")
+        self.assertEqual(dt3, datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc))
+        self.assertEqual(dt3.tzinfo, timezone.utc)
+
+        dt4 = parse_rss_datetime("2026-11-27T08:00:00")
+        self.assertEqual(dt4, datetime(2026, 11, 27, 8, 0, tzinfo=timezone.utc))
+        self.assertEqual(dt4.tzinfo, timezone.utc)
+
+    @unittest.mock.patch("urllib.request.urlopen")
+    def test_fetch_trusted_news(self, mock_urlopen):
+        from cli.market_intel import fetch_trusted_news
+        mock_resp = unittest.mock.MagicMock()
+        mock_resp.read.return_value = b'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>Apple CEO resigns - Reuters</title><link>http://link</link><pubDate>Fri, 27 Nov 2026 08:00:00 GMT</pubDate><source>Reuters</source></item></channel></rss>'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+        
+        # Patch utc_now in market_intel to ensure the 3-day window includes 2026-11-27
+        with unittest.mock.patch("cli.market_intel.utc_now") as mock_utc_now:
+            mock_utc_now.return_value = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+            news_en = fetch_trusted_news("AAPL", lang="en")
+            
+        self.assertEqual(len(news_en), 1)
+        self.assertEqual(news_en[0].title, "Apple CEO resigns - Reuters")
+        self.assertEqual(news_en[0].tier, "TIER_1")
+        req_en = mock_urlopen.call_args_list[0][0][0]
+        self.assertIn("hl=en-US", req_en.full_url)
+        self.assertIn("gl=US", req_en.full_url)
+
+        with unittest.mock.patch("cli.market_intel.utc_now") as mock_utc_now:
+            mock_utc_now.return_value = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+            news_zh = fetch_trusted_news("2330", lang="zh-TW")
+            
+        self.assertEqual(len(news_zh), 1)
+        req_zh = mock_urlopen.call_args_list[1][0][0]
+        self.assertIn("hl=zh-TW", req_zh.full_url)
+        self.assertIn("gl=TW", req_zh.full_url)
+
+    @unittest.mock.patch("urllib.request.urlopen")
+    def test_fetch_technical_snapshot(self, mock_urlopen):
+        from cli.market_intel import fetch_technical_snapshot
+        mock_resp = unittest.mock.MagicMock()
+        mock_resp.read.return_value = b'{"chart": {"result": [{"meta": {"symbol": "AAPL", "regularMarketPrice": 150.0}, "timestamp": [1795813200], "indicators": {"quote": [{"close": [150.0]}]}}]}}'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+        
+        snap = fetch_technical_snapshot("AAPL", "us")
+        self.assertEqual(snap.symbol, "AAPL")
+        self.assertEqual(snap.close, 150.0)
+
 
 if __name__ == "__main__":
     unittest.main()

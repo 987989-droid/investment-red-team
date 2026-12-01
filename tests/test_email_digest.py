@@ -129,6 +129,59 @@ class EmailDigestTests(unittest.TestCase):
         self.assertIn("⚠", page)
         self.assertEqual(page.count(">Error<"), 1)
 
+    def test_extract_field(self):
+        from cli.email_digest import _extract_field
+        text = "**市場類別**: tw\n**Status**： WATCHING"
+        self.assertEqual(_extract_field(text, [r"市場類別", r"Market"]), "tw")
+        self.assertEqual(_extract_field(text, [r"Status"]), "WATCHING")
+        self.assertIsNone(_extract_field(text, [r"NotFound"]))
+
+    def test_infer_market_from_name(self):
+        from cli.email_digest import _infer_market_from_name
+        self.assertEqual(_infer_market_from_name("2026-tw-2330.md"), "tw")
+        self.assertEqual(_infer_market_from_name("us-nvda.md"), "us")
+        self.assertEqual(_infer_market_from_name("etf-0050.md"), "etf")
+        self.assertEqual(_infer_market_from_name("crypto-btc.md"), "crypto")
+        self.assertEqual(_infer_market_from_name("random-case.md"), "general")
+
+    def test_extract_score(self):
+        from cli.email_digest import _extract_score
+        self.assertEqual(_extract_score("紅隊存活分數： 85.5 / 100"), 85.5)
+        self.assertEqual(_extract_score("**加權總分** | **100%** | **70**"), 70.0)
+        self.assertEqual(_extract_score("Survival Score: 90"), 90.0)
+        self.assertIsNone(_extract_score("No score here"))
+
+    def test_extract_grade(self):
+        from cli.email_digest import _extract_grade
+        self.assertEqual(_extract_grade("等級： A", None), "A")
+        self.assertEqual(_extract_grade("等級（測試）： **B**", None), "B")
+        self.assertEqual(_extract_grade("", 80), "A")
+        self.assertEqual(_extract_grade("", 79.9), "B")
+        self.assertEqual(_extract_grade("", 65), "B")
+        self.assertEqual(_extract_grade("", 64.9), "C")
+        self.assertEqual(_extract_grade("", 50), "C")
+        self.assertEqual(_extract_grade("", 49.9), "D")
+        self.assertEqual(_extract_grade("", None), "TBD")
+
+    def test_extract_kill_switches(self):
+        from cli.email_digest import _extract_kill_switches
+        lines = [
+            "## 5. Kill-Switch",
+            "1. **Trigger A**",
+            "- **Trigger B**",
+            "---",
+            "1. Trigger C"
+        ]
+        self.assertEqual(_extract_kill_switches(lines), ["Trigger A", "Trigger B"])
+
+    def test_grade_badge_style(self):
+        from cli.email_digest import _grade_badge_style
+        self.assertEqual(_grade_badge_style("A"), ("#065f46", "#d1fae5"))
+        self.assertEqual(_grade_badge_style("B"), ("#1e40af", "#dbeafe"))
+        self.assertEqual(_grade_badge_style("C"), ("#92400e", "#fef3c7"))
+        self.assertEqual(_grade_badge_style("D"), ("#991b1b", "#fee2e2"))
+        self.assertEqual(_grade_badge_style("TBD"), ("#334155", "#e2e8f0"))
+
 
 if __name__ == "__main__":
     unittest.main()
