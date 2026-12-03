@@ -28,7 +28,7 @@
 3. **剝除標題尾端來源後綴**：若標題以 `" - <Source>"` 結尾，先去除該尾端來源字串，再執行頁面過濾與事件標籤掃描，避免來源名稱污染事件偵測（輸出保留原始標題）。
 4. **排除報價頁與選擇權合約頁**：排除標題（不分大小寫）包含 `"stock price, news, quote and history"` 或 `"interactive stock chart"` 的報價頁面，以及標題命中 OCC 選擇權合約代碼格式（`\b[A-Z]{1,6}\d{6}[CP]\d{8}\b`）的選擇權合約頁面。
 5. **關鍵字與片語事件偵測（整詞、詞形／連字號與中文白名單結構）**：英文關鍵字強制使用英數詞邊界比對（例如 `ban` 不會誤判 `bank`，`war` 不會誤判 `software` 或 `forward`），並支援詞形變化與連字號；Type A 治理異動中，明確異動詞（如 `resigns`、`請辭`）不需職稱即可觸發，而一般性動詞（如 `retire`、`退休`、`離職`、`交棒`）須搭配職稱才觸發（單獨職稱不觸發）；反轉催化須為明確反轉片語（單詞 `returns`／`回歸` 不觸發）；中文「調查／搜索」先中和統計／名詞用語（如「調查顯示」、「搜索次數」），再僅依白名單執法／監管結構判定 Type B 衝擊。
-6. **先排序後截量（Sort-Before-Truncate）**：對全部通過上述過濾的候選新聞先統一排序，最後才依 `max_items` 截斷（`parse_google_news_rss()` 預設 6、`fetch_trusted_news()` 預設 5、CLI `--max-news` 預設 4）；排序鍵依序為：**Tier-1 優先於 Tier-2** → **有命中事件標籤優先於無標籤** → **發布時間較新者優先**。
+6. **先排序後截量（Sort-Before-Truncate）**：對全部通過上述過濾的候選新聞先統一排序，最後才依 `max_items` 截斷（三處 Python 預設皆為 `DEFAULT_MAX_NEWS`（4）；Apps Script 的 `CONFIG.MAX_ITEMS_PER_QUERY`（6）是獨立設定，刻意不同。）；排序鍵依序為：**Tier-1 優先於 Tier-2** → **有命中事件標籤優先於無標籤** → **發布時間較新者優先**。
 
 ### 來源可信度分級
 - **Tier 1（高可信官方／通訊社）**：Reuters、Bloomberg、Wall Street Journal（WSJ）、Financial Times、Associated Press（AP News）、`sec.gov`、PR Newswire、Business Wire、中央社（CNA）、公開資訊觀測站
