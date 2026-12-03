@@ -476,6 +476,18 @@ function testRulesLocally() {
   cases.push(["G1-003 警示 Tier-2+TYPE_A 為 false", isHighImpactAlert_({ tier: "TIER_2", eventTags: ["TYPE_A_GOVERNANCE"] }) === false]);
   cases.push(["G1-003 警示 Tier-1+僅TYPE_C 為 false", isHighImpactAlert_({ tier: "TIER_1", eventTags: ["TYPE_C_MACRO_TARIFF"] }) === false]);
   cases.push(["G1-003 警示 Tier-1+REVERSAL_CATALYST 為 true", isHighImpactAlert_({ tier: "TIER_1", eventTags: ["REVERSAL_CATALYST"] }) === true]);
+  const g11 = (title) => filterAndRankItems_(
+    [{ title: title, source: "Yahoo Finance", pubDate: freshDate, link: "x" }],
+    nowMs,
+    6
+  ).length;
+  cases.push(["G1-004 排除 OCC 選擇權含報價字樣頁", g11("AAPL Dec 2026 307.500 call (AAPL261202C00307500) stock price, news, quote and history - Yahoo Finance") === 0]);
+  cases.push(["G1-004 排除 OCC 選擇權合約代碼頁", g11("Some fake option XYZ123456P12345678 - Yahoo Finance") === 0]);
+  cases.push(["G1-004 排除報價頁 stock price, news, quote and history", g11("Stock price, news, quote and history for AAPL - Yahoo Finance") === 0]);
+  cases.push(["G1-004 排除互動線圖頁 interactive stock chart", g11("Interactive stock chart for AAPL - Yahoo Finance") === 0]);
+  cases.push(["G1-004 保留一般新聞", g11("Genuine Apple news without quote words - Yahoo Finance") === 1]);
+  cases.push(["G1-004 保留含 call/put 字樣之財報新聞", g11("Earnings call: AAPL options look good as call and put volume increases - Yahoo Finance") === 1]);
+  cases.push(["G1-004 保留含 stock price/interactive 字樣之新聞", g11("AAPL stock price surges after interactive event - Yahoo Finance") === 1]);
 
   let passed = 0;
   cases.forEach(([name, ok]) => {
