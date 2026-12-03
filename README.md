@@ -32,18 +32,29 @@
 
 ```text
 investment-red-team/
-├── framework/                  # 紅隊方法論、評分標準、認知偏誤與 AI Prompt 庫
-├── templates/                  # 台股 / 美股成長股 / ETF / 加密貨幣四大市場範本
-├── examples/                   # 完全去識別化的示範報告（虛構標的）
-├── cli/
-│   ├── quote_fetch.py          # 跨市場報價抓取 CLI
-│   └── privacy_check.py        # 零個資隱私檢查 CLI
-├── dashboard/
-│   └── index.html              # 互動式紅隊審計儀表板（單檔零依賴）
-├── scripts/
-│   └── install-hooks.sh        # 安裝 Git pre-commit 隱私檢查勾子
-├── tests/                      # 單元測試套件
-└── .github/workflows/ci.yml    # 自動測試 + 隱私掃描 CI
+├── framework/                                  # 紅隊方法論、評分標準、認知偏誤、AI Prompt 庫與 v2 事件技術架構
+├── templates/                                  # 台股 / 美股成長股 / ETF / 加密貨幣四大市場審計範本
+├── examples/                                   # 完全去識別化的示範報告（虛構標的）
+├── cli/                                        # 純 Python 標準函式庫 CLI 工具套件
+│   ├── quote_fetch.py                          # 跨市場公開報價抓取 CLI（含明確交易日與離線 --mock 模式）
+│   ├── privacy_check.py                        # 零個資隱私檢查 CLI（支援全倉、staged 與指定路徑掃描）
+│   ├── email_digest.py                         # 紅隊個案摘要產生與 SMTP Email 推播 CLI（零硬編碼帳密）
+│   └── market_intel.py                         # v2 技術線型與 3 日內可信新聞事件雷達 CLI（輸出 00_context_packet.md）
+├── dashboard/                                  # 互動式紅隊審計儀表板目錄
+│   └── index.html                              # 互動式紅隊審計儀表板（單檔零後端、本機運作，以 JSON 匯入／匯出保存）
+├── integrations/                               # 外部整合腳本目錄
+│   └── google_apps_script_news_watcher.gs      # Google Apps Script 可信新聞突發事件監控、寫入 Drive 與 Gmail 警示腳本
+├── scripts/                                    # 本機開發與保護輔助腳本
+│   └── install-hooks.sh                        # 安裝 Git pre-commit 隱私檢查勾子
+├── tests/                                      # CLI 與規則單元測試套件（unittest）
+├── .github/                                    # GitHub Actions 自動化工作流程設定
+│   └── workflows/                              # GitHub Actions workflow 定義
+│       ├── ci.yml                              # 自動執行單元測試、全倉隱私掃描與 CLI 離線冒煙測試
+│       └── gemini-worker.yml                   # 監聽 gemini-task 標籤之 Gemini CLI 自動派工、範圍守門與測試流程
+├── .gitignore                                  # 排除 Python 產物與個人私密資料（my-cases/、holdings/、portfolio/、.env 等）
+├── LICENSE                                     # MIT 開源授權條款
+├── pyproject.toml                              # Python 套件設定與 CLI 進入點（irt-quote / irt-privacy / irt-notify / irt-intel）
+└── README.md                                   # 專案介紹、目錄總覽與快速開始指南
 ```
 
 ---
@@ -53,7 +64,7 @@ investment-red-team/
 ### 環境需求
 - Python `>= 3.10`（無需安裝任何第三方套件即可執行全部 CLI 與測試）
 
-### 1. 抓取跨市場報價快照
+### 1. 抓取跨市場報價快照（`cli/quote_fetch.py`）
 ```bash
 # 抓取台股、美股、ETF、加密貨幣報價並以表格顯示
 python3 -m cli.quote_fetch --tw 2330 --us NVDA --etf 0050.TW,VOO --crypto bitcoin,ethereum
@@ -65,7 +76,7 @@ python3 -m cli.quote_fetch --tw 2330 --us AAPL --crypto bitcoin --format markdow
 python3 -m cli.quote_fetch --tw 2330 --us NVDA --etf VOO --crypto bitcoin --mock
 ```
 
-### 2. 執行零個資隱私檢查（`privacy-check`）
+### 2. 執行零個資隱私檢查（`cli/privacy_check.py`）
 ```bash
 # 掃描整個倉庫
 python3 -m cli.privacy_check --all
@@ -94,9 +105,13 @@ SMTP_USER="you@example.com" SMTP_PASS="<APP_PASSWORD>" NOTIFY_EMAIL_TO="you@exam
 ```
 
 ### 5. v2 技術線型 + 可信新聞事件雷達（`cli/market_intel.py`）
-針對「季報創高卻因突發治理／政策新聞重挫、反轉時暴漲並波及台股供應鏈」的情境，自動計算 MA20/MA60/MA200、RSI14、20 日回撤、量比與跳空缺口，並僅採信 Tier-1／Tier-2 可信新聞來源，輸出統一的 `00_context_packet.md` 與動態權重（詳細架構見 [`framework/V2_EVENT_TECH_ARCHITECTURE.md`](./framework/V2_EVENT_TECH_ARCHITECTURE.md)）：
+針對「季報創高卻因突發治理／政策新聞重挫、反轉時暴漲並波及台股供應鏈」的情境，自動計算 MA20/MA60/MA200、RSI14、20 日回撤、量比與跳空缺口，並僅採信 3 日內 Tier-1／Tier-2 可信新聞來源，輸出統一的 `00_context_packet.md` 與動態權重（詳細架構見 [`framework/V2_EVENT_TECH_ARCHITECTURE.md`](./framework/V2_EVENT_TECH_ARCHITECTURE.md)）：
 ```bash
+# 抓取即時技術指標與可信新聞並輸出 Markdown 情境包
 python3 -m cli.market_intel --us NVDA --tw 2330,2382 --etf 0050,VOO --out-md 00_context_packet.md
+
+# 離線環境或測試流程可用 --mock 模式，同時輸出 Markdown 與 JSON
+python3 -m cli.market_intel --us NVDA --tw 2330 --etf VOO --mock --out-md /tmp/00_context_packet.md --out-json /tmp/00_context_packet.json
 ```
 另提供免費 Google 小程式腳本 [`integrations/google_apps_script_news_watcher.gs`](./integrations/google_apps_script_news_watcher.gs)，可貼至 Google Apps Script 每小時自動監控可信新聞、同步寫入 Google Drive 並在命中重大事件時立即寄送 Gmail 警示。
 
