@@ -263,6 +263,11 @@ SHOCK_PATTERNS: Dict[str, Tuple[Pattern[str], ...]] = {
         re.compile(r"(?:調查|訴訟|官司|告訴|指控|反壟斷案)(?:已經|已|將|遭|獲得|獲|正式|宣布|同意|達成|全面|終於){0,2}(?:撤回|撤銷|撤案|不起訴|和解)"),
         re.compile(r"(?:撤回|撤銷|終止)(?:對[^，。；、,;：:！？!?\s]{1,8}?的?)?(?:反壟斷|反傾銷|反補貼)?(?:調查|訴訟|告訴|指控)"),
     ),
+    "SECURITY_ADVISORY": (
+        _w(r"(?:nsa|cisa|fbi|ncsc|gchq|national\s+security\s+agency|cybersecurity\s+and\s+infrastructure\s+security\s+agency)(?:\s+[a-z0-9'-]+){0,3}\s+(?:warn|warns|warned|warning|warnings|urge|urges|urged|urging|advisory|advisories|alert|alerts|directive|directives)"),
+        _w(r"(?:warning|warnings|advisory|advisories|alert|alerts|directive|directives)\s+(?:from|by)\s+(?:the\s+)?(?:nsa|cisa|fbi|ncsc|gchq|national\s+security\s+agency|cybersecurity\s+and\s+infrastructure\s+security\s+agency)"),
+        re.compile(r"(?:國家安全局|國安局|聯邦調查局|網路安全暨基礎設施安全局|資安署|(?<![A-Za-z0-9])(?i:nsa|cisa|fbi|ncsc|gchq)(?![A-Za-z0-9]))[^，。；、,;：:！？!?]{0,12}?(?:預警|警告|示警|警示|敦促|促請|呼籲|指引|警報|促(?![成銷進使]))"),
+    ),
 }
 
 

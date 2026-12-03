@@ -171,6 +171,11 @@ const EVENT_PATTERNS = {
     /(?:撤銷|撤除|撤回|解除|取消|暫緩|豁免|放寬|鬆綁)(?:對[^，。；、,;：:！？!?\s]{1,8}?的?)?(?:部分|相關|多項|全部|所有|對等|加徵|新增|額外|懲罰性)?(?:禁令|禁售令|出口管制|管制|制裁|關稅)/,
     /(?:調查|訴訟|官司|告訴|指控|反壟斷案)(?:已經|已|將|遭|獲得|獲|正式|宣布|同意|達成|全面|終於){0,2}(?:撤回|撤銷|撤案|不起訴|和解)/,
     /(?:撤回|撤銷|終止)(?:對[^，。；、,;：:！？!?\s]{1,8}?的?)?(?:反壟斷|反傾銷|反補貼)?(?:調查|訴訟|告訴|指控)/
+  ],
+  SECURITY_ADVISORY: [
+    asciiWordRe_("(?:nsa|cisa|fbi|ncsc|gchq|national\\s+security\\s+agency|cybersecurity\\s+and\\s+infrastructure\\s+security\\s+agency)(?:\\s+[a-z0-9'-]+){0,3}\\s+(?:warn|warns|warned|warning|warnings|urge|urges|urged|urging|advisory|advisories|alert|alerts|directive|directives)"),
+    asciiWordRe_("(?:warning|warnings|advisory|advisories|alert|alerts|directive|directives)\\s+(?:from|by)\\s+(?:the\\s+)?(?:nsa|cisa|fbi|ncsc|gchq|national\\s+security\\s+agency|cybersecurity\\s+and\\s+infrastructure\\s+security\\s+agency)"),
+    new RegExp("(?:國家安全局|國安局|聯邦調查局|網路安全暨基礎設施安全局|資安署|(?<![A-Za-z0-9])(?:nsa|cisa|fbi|ncsc|gchq)(?![A-Za-z0-9]))[^，。；、,;：:！？!?]{0,12}?(?:預警|警告|示警|警示|敦促|促請|呼籲|指引|警報|促(?![成銷進使]))", "i")
   ]
 };
 
@@ -506,6 +511,22 @@ function testRulesLocally() {
   cases.push(["TASK-008 不判反轉: 禁令導致訂單取消", !detectEventTags_("禁令導致訂單取消").includes("REVERSAL_CATALYST")]);
   cases.push(["TASK-008 不判反轉: 歐盟對高通反壟斷調查結案，處以罰款", !detectEventTags_("歐盟對高通反壟斷調查結案，處以罰款").includes("REVERSAL_CATALYST")]);
   cases.push(["TASK-008 不判反轉: 公司調查後終止合約", !detectEventTags_("公司調查後終止合約").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-010 判安全預警: AI 公司通報密碼學新發現...", detectEventTags_("AI 公司通報密碼學新發現，NSA 促國安系統加速轉向後量子密碼，列出 6 項優先行動").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: 美國國家安全局發布後量子密碼預警", detectEventTags_("美國國家安全局發布後量子密碼預警").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: CISA 敦促聯邦機構修補漏洞", detectEventTags_("CISA 敦促聯邦機構修補漏洞").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: 聯邦調查局警告勒索軟體攻擊升溫", detectEventTags_("聯邦調查局警告勒索軟體攻擊升溫").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: NSA urges agencies to adopt post-quantum cryptography", detectEventTags_("NSA urges agencies to adopt post-quantum cryptography").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: CISA issues emergency directive on Ivanti flaw", detectEventTags_("CISA issues emergency directive on Ivanti flaw").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: FBI and CISA warn of ransomware targeting hospitals", detectEventTags_("FBI and CISA warn of ransomware targeting hospitals").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 判安全預警: Joint advisory from the NSA on quantum risk", detectEventTags_("Joint advisory from the NSA on quantum risk").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: 美科技巨頭聯手示警量子安全風險 加密貨幣價格重挫", !detectEventTags_("美科技巨頭聯手示警量子安全風險 加密貨幣價格重挫").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: 國安局長遭撤換", !detectEventTags_("國安局長遭撤換").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: 國安局促成美台合作", !detectEventTags_("國安局促成美台合作").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: 專家警告：NSA 監控爭議再起", !detectEventTags_("專家警告：NSA 監控爭議再起").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: NSA 預算遭刪減", !detectEventTags_("NSA 預算遭刪減").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: Morgan Stanley warns of AI bubble", !detectEventTags_("Morgan Stanley warns of AI bubble").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: FBI arrests hacker in Taiwan", !detectEventTags_("FBI arrests hacker in Taiwan").includes("SECURITY_ADVISORY")]);
+  cases.push(["TASK-010 不判安全預警: 隔夜美股三大指數走勢分化...", !detectEventTags_("隔夜美股三大指數走勢分化，道指回落、標普與納指上漲").includes("SECURITY_ADVISORY")]);
 
   let passed = 0;
   cases.forEach(([name, ok]) => {
