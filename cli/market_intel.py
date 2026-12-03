@@ -551,10 +551,13 @@ def parse_rss_datetime(pub_date: str) -> Optional[datetime]:
         return None
 
 
+DEFAULT_MAX_NEWS = 4
+
+
 def parse_google_news_rss(
     xml_text: str,
     query: str,
-    max_items: int = 6,
+    max_items: int = DEFAULT_MAX_NEWS,
     max_age_days: int = 3,
     now_utc: Optional[datetime] = None,
 ) -> List[TrustedNewsItem]:
@@ -622,7 +625,7 @@ def parse_google_news_rss(
 def fetch_trusted_news(
     query: str,
     lang: str = "en",
-    max_items: int = 5,
+    max_items: int = DEFAULT_MAX_NEWS,
     max_age_days: int = 3,
     timeout: float = 10.0,
 ) -> List[TrustedNewsItem]:
@@ -815,7 +818,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--us", action="append", help="US stock tickers (e.g. NVDA,AAPL)")
     parser.add_argument("--etf", action="append", help="ETF tickers (e.g. 0050,VOO)")
     parser.add_argument("--news-query", action="append", help="Extra trusted news search queries")
-    parser.add_argument("--max-news", type=int, default=4, help="Max trusted news items per query")
+    parser.add_argument("--max-news", type=int, default=DEFAULT_MAX_NEWS, help="Max trusted news items per query")
     parser.add_argument("--max-age-days", type=int, default=3, help="Max news age in days (default: 3)")
     parser.add_argument("--out-md", help="Write Markdown context packet to file")
     parser.add_argument("--out-json", help="Write JSON context packet to file")
