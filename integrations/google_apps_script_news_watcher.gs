@@ -166,7 +166,11 @@ const EVENT_PATTERNS = {
     asciiWordRe_("(?:investigation|probe|antitrust\\s+(?:case|suit|lawsuit|probe|investigation)|lawsuit)(?:\\s+[a-z0-9'-]+){0,2}\\s+(?:dropped|dismissed|closed|settled|ended)"),
     asciiWordRe_("(?:drop|drops|dropped|dismiss|dismisses|dismissed|close|closes|closed|end|ends|ended|settle|settles|settled)(?:\\s+[a-z0-9'-]+){0,2}\\s+(?:investigation|probe|antitrust\\s+(?:case|suit|lawsuit|probe|investigation)|lawsuit)"),
     new RegExp(`復職|官復原職|重掌|回任(?:執行長|董事長|副董事長|總經理|CEO)|${ZH_ROLE}[^，。；\\n]{0,4}(?:回歸|回任|復職)`),
-    /解禁|撤銷禁令|解除(?:禁令|管制|制裁|出口管制)|豁免關稅|取消關稅|暫緩關稅/
+    /解禁|撤銷禁令|解除(?:禁令|管制|制裁|出口管制)|豁免關稅|取消關稅|暫緩關稅/,
+    /(?:禁令|禁售令|出口管制|管制|制裁|關稅)(?:已經|已|將|遭|獲得|獲|正式|宣布|同意|達成|全面|終於){0,2}(?:撤銷|撤除|撤回|解除|取消|暫緩|豁免|放寬|鬆綁)/,
+    /(?:撤銷|撤除|撤回|解除|取消|暫緩|豁免|放寬|鬆綁)(?:對[^，。；、,;：:！？!?\s]{1,8}?的?)?(?:部分|相關|多項|全部|所有|對等|加徵|新增|額外|懲罰性)?(?:禁令|禁售令|出口管制|管制|制裁|關稅)/,
+    /(?:調查|訴訟|官司|告訴|指控|反壟斷案)(?:已經|已|將|遭|獲得|獲|正式|宣布|同意|達成|全面|終於){0,2}(?:撤回|撤銷|撤案|不起訴|和解)/,
+    /(?:撤回|撤銷|終止)(?:對[^，。；、,;：:！？!?\s]{1,8}?的?)?(?:反壟斷|反傾銷|反補貼)?(?:調查|訴訟|告訴|指控)/
   ]
 };
 
@@ -488,6 +492,20 @@ function testRulesLocally() {
   cases.push(["G1-004 保留一般新聞", g11("Genuine Apple news without quote words - Yahoo Finance") === 1]);
   cases.push(["G1-004 保留含 call/put 字樣之財報新聞", g11("Earnings call: AAPL options look good as call and put volume increases - Yahoo Finance") === 1]);
   cases.push(["G1-004 保留含 stock price/interactive 字樣之新聞", g11("AAPL stock price surges after interactive event - Yahoo Finance") === 1]);
+  cases.push(["TASK-008 判反轉: 美方宣布禁令撤銷，華為恢復採購", detectEventTags_("美方宣布禁令撤銷，華為恢復採購").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 對俄制裁已全面解除", detectEventTags_("對俄制裁已全面解除").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 部分晶片出口管制將放寬", detectEventTags_("部分晶片出口管制將放寬").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 美國取消對中國的關稅", detectEventTags_("美國取消對中國的關稅").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 白宮暫緩加徵關稅", detectEventTags_("白宮暫緩加徵關稅").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 蘋果與司法部的訴訟達成和解", detectEventTags_("蘋果與司法部的訴訟達成和解").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 檢方對該公司董事長的指控遭撤銷", detectEventTags_("檢方對該公司董事長的指控遭撤銷").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: 商務部終止對台反傾銷調查", detectEventTags_("商務部終止對台反傾銷調查").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 判反轉: FTC撤回對微軟的訴訟", detectEventTags_("FTC撤回對微軟的訴訟").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 不判反轉: 禁令仍未解除", !detectEventTags_("禁令仍未解除").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 不判反轉: 關稅暫不取消", !detectEventTags_("關稅暫不取消").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 不判反轉: 禁令導致訂單取消", !detectEventTags_("禁令導致訂單取消").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 不判反轉: 歐盟對高通反壟斷調查結案，處以罰款", !detectEventTags_("歐盟對高通反壟斷調查結案，處以罰款").includes("REVERSAL_CATALYST")]);
+  cases.push(["TASK-008 不判反轉: 公司調查後終止合約", !detectEventTags_("公司調查後終止合約").includes("REVERSAL_CATALYST")]);
 
   let passed = 0;
   cases.forEach(([name, ok]) => {
