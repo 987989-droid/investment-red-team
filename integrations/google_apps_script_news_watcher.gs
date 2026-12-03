@@ -39,11 +39,12 @@ const CONFIG = {
   // 僅比對 RSS <source> 欄位
   TIER1_SOURCES: [
     "reuters", "bloomberg", "wall street journal", "wsj", "financial times",
-    "associated press", "ap news", "sec.gov", "pr newswire", "business wire", "中央社", "cna"
+    "associated press", "ap news", "sec.gov", "pr newswire", "business wire", "中央社", "cna", "公開資訊觀測站"
   ],
   TIER2_SOURCES: [
     "cnbc", "yahoo finance", "marketwatch", "barron's", "barrons", "nikkei",
-    "經濟日報", "工商時報", "鉅亨網", "cnyes", "moneydj", "科技新報"
+    "經濟日報", "工商時報", "鉅亨網", "cnyes", "moneydj", "科技新報",
+    "investing.com", "財訊", "商業周刊", "數位時代"
   ]
 };
 
@@ -250,6 +251,13 @@ function filterAndRankItems_(rssItems, nowMs, maxItems) {
   return filtered.slice(0, maxItems);
 }
 
+function isHighImpactAlert_(rec) {
+  if (!rec || rec.tier !== "TIER_1" || !Array.isArray(rec.eventTags)) return false;
+  return rec.eventTags.some(t =>
+    t === "TYPE_A_GOVERNANCE" || t === "TYPE_B_FUNDAMENTAL_SHOCK" || t === "REVERSAL_CATALYST"
+  );
+}
+
 function runTrustedNewsWatcher() {
   const props = PropertiesService.getScriptProperties();
   const seenMap = JSON.parse(props.getProperty("SEEN_NEWS_KEYS") || "{}");
@@ -266,9 +274,7 @@ function runTrustedNewsWatcher() {
     ranked.forEach(rec => {
       const dedupeKey = Utilities.base64EncodeWebSafe(rec.title.slice(0, 80));
       const isNew = !seenMap[dedupeKey];
-      const hasHighImpact = rec.eventTags.some(t =>
-        t === "TYPE_A_GOVERNANCE" || t === "TYPE_B_FUNDAMENTAL_SHOCK" || t === "REVERSAL_CATALYST"
-      );
+      const hasHighImpact = isHighImpactAlert_(rec);
 
       const enriched = Object.assign({}, rec, {
         label: item.label,
@@ -460,6 +466,16 @@ function testRulesLocally() {
     4
   );
   cases.push(["G4 先排序後截量且剔除逾3天", ranked.length === 4 && ranked[0].tier === "TIER_1" && ranked.every(x => x.title !== "CEO resigns old")]);
+  cases.push(["G1-003 Tier-1 公開資訊觀測站", classifyTier_("公開資訊觀測站") === "TIER_1"]);
+  cases.push(["G1-003 Tier-2 Investing.com", classifyTier_("Investing.com") === "TIER_2"]);
+  cases.push(["G1-003 Tier-2 財訊", classifyTier_("財訊") === "TIER_2"]);
+  cases.push(["G1-003 Tier-2 商業周刊", classifyTier_("商業周刊") === "TIER_2"]);
+  cases.push(["G1-003 Tier-2 數位時代", classifyTier_("數位時代") === "TIER_2"]);
+  cases.push(["G1-003 警示 Tier-1+TYPE_A 為 true", isHighImpactAlert_({ tier: "TIER_1", eventTags: ["TYPE_A_GOVERNANCE"] }) === true]);
+  cases.push(["G1-003 警示 Tier-1+TYPE_B 為 true", isHighImpactAlert_({ tier: "TIER_1", eventTags: ["TYPE_B_FUNDAMENTAL_SHOCK"] }) === true]);
+  cases.push(["G1-003 警示 Tier-2+TYPE_A 為 false", isHighImpactAlert_({ tier: "TIER_2", eventTags: ["TYPE_A_GOVERNANCE"] }) === false]);
+  cases.push(["G1-003 警示 Tier-1+僅TYPE_C 為 false", isHighImpactAlert_({ tier: "TIER_1", eventTags: ["TYPE_C_MACRO_TARIFF"] }) === false]);
+  cases.push(["G1-003 警示 Tier-1+REVERSAL_CATALYST 為 true", isHighImpactAlert_({ tier: "TIER_1", eventTags: ["REVERSAL_CATALYST"] }) === true]);
 
   let passed = 0;
   cases.forEach(([name, ok]) => {
