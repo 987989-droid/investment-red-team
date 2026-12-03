@@ -41,7 +41,7 @@ investment-red-team/
 │   ├── email_digest.py                         # 紅隊個案摘要產生與 SMTP Email 推播 CLI（零硬編碼帳密）
 │   └── market_intel.py                         # v2 技術線型與 3 日內可信新聞事件雷達 CLI（輸出 00_context_packet.md）
 ├── dashboard/                                  # 互動式紅隊審計儀表板目錄
-│   └── index.html                              # 互動式紅隊審計儀表板（單檔零後端、純瀏覽器本地儲存）
+│   └── index.html                              # 互動式紅隊審計儀表板（單檔零後端、本機運作，以 JSON 匯入／匯出保存）
 ├── integrations/                               # 外部整合腳本目錄
 │   └── google_apps_script_news_watcher.gs      # Google Apps Script 可信新聞突發事件監控、寫入 Drive 與 Gmail 警示腳本
 ├── scripts/                                    # 本機開發與保護輔助腳本
