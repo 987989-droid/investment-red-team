@@ -1,0 +1,155 @@
+name: Public RSI-JVG Compute Runner (Max 2h/Day, Zero-PII)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sandbox_branch:
+        description: "暫存交換分支名稱（不可使用 main）"
+        required: false
+        default: "rsi-sandbox/session"
+      max_rounds:
+        description: "最多演化輪數（1-12）"
+        required: false
+        default: "3"
+      max_runtime_minutes:
+        description: "單次運算時間上限（分鐘，硬上限 110，配合 Job 120 分鐘＝每日最多 2 小時）"
+        required: false
+        default: "110"
+      auto_promote:
+        description: "通過硬紅線與盲測 A/B 門檻時自動進版（true/false）"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      use_mock:
+        description: "離線模擬測試（false = 真實呼叫 Gemini 與公開報價）"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: public-rsi-jvg-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  public-compute:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout trusted public main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Pre-flight unit tests & zero-PII guard
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 -m cli.privacy_check --all
+
+      - name: Fetch sanitized input packet from temporary sandbox branch
+        env:
+          INPUT_SANDBOX_BRANCH: ${{ inputs.sandbox_branch || 'rsi-sandbox/session' }}
+          INPUT_USE_MOCK: ${{ inputs.use_mock || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "${INPUT_SANDBOX_BRANCH}" = "main" ] || [ "${INPUT_SANDBOX_BRANCH}" = "master" ]; then
+            echo "ERROR: sandbox_branch must not be main/master" >&2
+            exit 1
+          fi
+          if [ "${INPUT_USE_MOCK}" = "true" ]; then
+            python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import os
+          out = Path(os.environ["RUNNER_TEMP"]) / "input_packet.json"
+          out.write_text(json.dumps({
+              "current_registry": {"schema_version": 1, "version": "v000", "roles": {}},
+              "verifier": {"health_score": 62.5, "defects": [{"tag": "ai_echo_chamber", "count": 2, "severity": "medium"}]},
+              "training_cases": [],
+              "outcome_entries": [],
+              "external_notes": "",
+              "effective_max_runtime_minutes": 5
+          }), encoding="utf-8")
+          PY
+          else
+            git fetch origin "${INPUT_SANDBOX_BRANCH}"
+            git show "origin/${INPUT_SANDBOX_BRANCH}:rsi_sandbox/input_packet.json" > "${RUNNER_TEMP}/input_packet.json"
+          fi
+          python3 -m cli.privacy_check "${RUNNER_TEMP}/input_packet.json"
+
+      - name: Run bounded RSI-JVG compute (public mode, max 110m inside 120m job)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          INPUT_MAX_ROUNDS: ${{ inputs.max_rounds || '3' }}
+          INPUT_MAX_RUNTIME_MINUTES: ${{ inputs.max_runtime_minutes || '110' }}
+          INPUT_AUTO_PROMOTE: ${{ inputs.auto_promote || 'true' }}
+          INPUT_USE_MOCK: ${{ inputs.use_mock || 'false' }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            run
+            --input "${RUNNER_TEMP}/input_packet.json"
+            --output "${RUNNER_TEMP}/output_packet.json"
+            --max-rounds "${INPUT_MAX_ROUNDS}"
+            --max-runtime-minutes "${INPUT_MAX_RUNTIME_MINUTES}"
+          )
+          if [ "${INPUT_AUTO_PROMOTE}" = "true" ]; then
+            ARGS+=(--auto-promote)
+          else
+            ARGS+=(--no-auto-promote)
+          fi
+          if [ "${INPUT_USE_MOCK}" = "true" ]; then
+            ARGS+=(--mock)
+          fi
+          python3 -m cli.rsi_jvg_runner "${ARGS[@]}" > "${RUNNER_TEMP}/run_stats.json"
+          cat "${RUNNER_TEMP}/run_stats.json"
+
+      - name: Post-run zero-PII & locked test verification
+        run: |
+          set -euo pipefail
+          python3 -m cli.privacy_check "${RUNNER_TEMP}/output_packet.json"
+          python3 -m unittest discover -s tests -v
+          python3 -m cli.privacy_check --all
+
+      - name: Publish sanitized output packet back to temporary sandbox branch
+        if: ${{ inputs.use_mock != 'true' }}
+        env:
+          INPUT_SANDBOX_BRANCH: ${{ inputs.sandbox_branch || 'rsi-sandbox/session' }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="${RUNNER_TEMP}/sandbox_work"
+          git worktree add "${WORK_DIR}" -B sandbox_tmp "origin/${INPUT_SANDBOX_BRANCH}"
+          mkdir -p "${WORK_DIR}/rsi_sandbox"
+          cp "${RUNNER_TEMP}/output_packet.json" "${WORK_DIR}/rsi_sandbox/output_packet.json"
+          git -C "${WORK_DIR}" config user.name "rsi-jvg-public-runner[bot]"
+          git -C "${WORK_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${WORK_DIR}" add rsi_sandbox/output_packet.json
+          if ! git -C "${WORK_DIR}" diff --cached --quiet; then
+            git -C "${WORK_DIR}" commit -m "chore(rsi-sandbox): publish sanitized output packet [skip ci]"
+            git -C "${WORK_DIR}" push origin "HEAD:${INPUT_SANDBOX_BRANCH}"
+          fi
+          git worktree remove --force "${WORK_DIR}"
+
+      - name: Publish anonymous numeric summary
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/run_stats.json" ]; then
+            echo "### Public RSI-JVG Aggregate Summary (Zero-PII Verified)" >> "${GITHUB_STEP_SUMMARY}"
+            echo '```json' >> "${GITHUB_STEP_SUMMARY}"
+            cat "${RUNNER_TEMP}/run_stats.json" >> "${GITHUB_STEP_SUMMARY}"
+            echo '```' >> "${GITHUB_STEP_SUMMARY}"
+          fi
