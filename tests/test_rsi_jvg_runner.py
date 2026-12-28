@@ -183,6 +183,46 @@ class TestPublicRsiJvgRunner(unittest.TestCase):
         self.assertIn("cli.privacy_check", wf)
         self.assertNotIn("investment-red-team-" + "private", wf)
 
+    def test_gemini_client_discovers_models_after_429_and_preserves_promoted_reason(self) -> None:
+        import urllib.error
+        from unittest.mock import patch
+
+        client = runner.PublicGeminiClient(api_key="dummy-key", models=["legacy-model"])
+        call_order = []
+
+        def _fake_call(model: str, *_args: Any, **_kwargs: Any) -> Tuple[Dict[str, Any], runner.UsageStat]:
+            call_order.append(model)
+            if model == "legacy-model":
+                raise urllib.error.HTTPError("https://example.invalid", 429, "Too Many Requests", {}, None)
+            return {"ok": True}, runner.UsageStat(model=model, total_tokens=42)
+
+        with patch.object(runner.time, "sleep", return_value=None), patch.object(
+            client, "_call_model", side_effect=_fake_call
+        ), patch.object(client, "_discover_models", return_value=["gemini-3.1-pro-preview"]):
+            parsed, usage = client.generate_json("sys", "user")
+        self.assertEqual(parsed, {"ok": True})
+        self.assertEqual(usage.model, "gemini-3.1-pro-preview")
+        self.assertEqual(call_order, ["legacy-model", "gemini-3.1-pro-preview"])
+
+        # Round 1 promotes, round 2 rejects -> final winner_id & promotion_reason keep round 1
+        class _WinThenRejectGemini(_SpyPublicGemini):
+            def generate_json(self, system_prompt: str, user_prompt: str, temperature: float = 0.2, timeout: float = 90.0):
+                self.mode = "win_cold" if self.calls < 2 else "tie"
+                return super().generate_json(system_prompt, user_prompt, temperature=temperature, timeout=timeout)
+
+        packet = {
+            "current_registry": {"schema_version": 1, "version": "v000", "roles": {r: [] for r in runner.ALLOWED_ROLES}},
+            "verifier": {"health_score": 62.5, "defects": [{"tag": "ai_echo_chamber", "count": 2, "severity": "medium"}]},
+            "training_cases": [],
+            "outcome_entries": [],
+        }
+        res = runner.run_public_evolution(packet, max_rounds=2, mock=False, gemini=_WinThenRejectGemini())  # type: ignore[arg-type]
+        self.assertTrue(res["promoted"])
+        self.assertEqual(res["to_version"], "v001")
+        self.assertEqual(res["winner_id"], "cand_good")
+        self.assertIn("通過硬紅線與盲測 A/B", res["reason"])
+        self.assertIn("通過硬紅線與盲測 A/B", res["final_registry"]["promotion_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

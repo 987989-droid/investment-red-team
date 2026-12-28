@@ -29,6 +29,8 @@ from cli.quote_fetch import fetch_equity_quote
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL_CASCADE: Tuple[str, ...] = (
+    "gemini-3.1-pro-preview",
+    "gemini-3-flash-preview",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
@@ -269,8 +271,9 @@ class PublicGeminiClient:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured")
         errors: List[str] = []
-        all_404 = True
+        tried: List[str] = []
         for model in self.models:
+            tried.append(model)
             try:
                 return self._call_model(model, system_prompt, user_prompt, temperature, timeout)
             except urllib.error.HTTPError as exc:
@@ -280,23 +283,27 @@ class PublicGeminiClient:
                 except Exception:
                     pass
                 errors.append(f"{model}: HTTP {exc.code}")
-                if exc.code != 404:
-                    all_404 = False
-                if exc.code in {404, 429, 500, 503} or "RESOURCE_EXHAUSTED" in err_body:
+                if exc.code in {429, 500, 503} or "RESOURCE_EXHAUSTED" in err_body:
+                    time.sleep(1.5)
+                    continue
+                if exc.code == 404:
                     continue
                 raise RuntimeError(f"Gemini HTTP {exc.code} on {model}") from exc
             except Exception as exc:
-                all_404 = False
                 errors.append(f"{model}: {type(exc).__name__}")
                 continue
-        if all_404:
-            for model in [m for m in self._discover_models() if m not in self.models]:
-                try:
-                    return self._call_model(model, system_prompt, user_prompt, temperature, timeout)
-                except Exception as exc:
-                    errors.append(f"{model}(disc): {type(exc).__name__}")
-                    continue
-        raise RuntimeError("All Gemini models failed: " + ", ".join(errors[:6]))
+        for model in [m for m in self._discover_models() if m not in tried]:
+            try:
+                return self._call_model(model, system_prompt, user_prompt, temperature, timeout)
+            except urllib.error.HTTPError as exc:
+                errors.append(f"{model}(disc): HTTP {exc.code}")
+                if exc.code in {429, 500, 503}:
+                    time.sleep(1.5)
+                continue
+            except Exception as exc:
+                errors.append(f"{model}(disc): {type(exc).__name__}")
+                continue
+        raise RuntimeError("All Gemini models failed: " + ", ".join(errors[:8]))
 
 
 def _classify_tn_outcome(signal_type: str, ret_pct: float) -> str:
@@ -522,12 +529,15 @@ def run_public_evolution(
     client = gemini if gemini is not None else PublicGeminiClient()
     rounds_log: List[Dict[str, Any]] = []
     llm_calls: List[Dict[str, Any]] = []
+    llm_errors: List[str] = []
     consecutive_no_promo = 0
     stop_reason = "MAX_ROUNDS_REACHED"
     last_comparisons: List[Dict[str, Any]] = []
     last_winner_id: Optional[str] = None
     last_reason = "尚未產生候選版本。"
     promoted_any = False
+    promoted_winner_id: Optional[str] = None
+    promoted_reason: Optional[str] = None
 
     prioritized_cases = [c for c in dataset if c.get("severity") in {"high", "medium", "positive"}][-14:]
 
@@ -585,7 +595,8 @@ def run_public_evolution(
                                 "roles": _merge_candidate_roles(cur_roles, c.get("roles")),
                             }
                         )
-            except Exception:
+            except Exception as exc:
+                llm_errors.append(f"r{round_idx}/generator: {type(exc).__name__}: {str(exc)[:180]}")
                 raw_cands = _build_mock_candidates(cur_roles, verifier)
 
         if not raw_cands:
@@ -643,7 +654,8 @@ def run_public_evolution(
                     judge_model = ju.model
                     if isinstance(j_parsed.get("Policy_A"), dict) and isinstance(j_parsed.get("Policy_B"), dict):
                         raw_eval = j_parsed
-                except Exception:
+                except Exception as exc:
+                    llm_errors.append(f"r{round_idx}/judge({cid}): {type(exc).__name__}: {str(exc)[:180]}")
                     raw_eval = None
 
             if raw_eval is None:
@@ -692,6 +704,8 @@ def run_public_evolution(
                     f"缺陷預防 {winner['baseline_scores']['defect_prevention']:.1f}→{winner['candidate_scores']['defect_prevention']:.1f}；"
                     f"創意保留 {winner['candidate_scores']['creativity_preservation']:.1f}/25）"
                 )
+                promoted_winner_id = winner["candidate_id"]
+                promoted_reason = last_reason
             else:
                 last_reason = f"auto_promote=false：候選 {winner['candidate_id']} 達標（Δ {winner['delta']:+.2f}）。"
                 consecutive_no_promo += 1
@@ -719,11 +733,13 @@ def run_public_evolution(
             break
 
     elapsed_minutes = round((time.monotonic() - t_start) / 60.0, 2)
+    final_reason = promoted_reason if (promoted_any and promoted_reason) else last_reason
+    final_winner_id = promoted_winner_id if promoted_any else last_winner_id
     final_registry = {
         "schema_version": 1,
         "version": cur_version,
         "parent_version": start_version if promoted_any else current_registry.get("parent_version", ""),
-        "promotion_reason": last_reason if promoted_any else current_registry.get("promotion_reason", ""),
+        "promotion_reason": final_reason if promoted_any else current_registry.get("promotion_reason", ""),
         "roles": cur_roles,
     }
     reg_ok, reg_errors = validate_overlay_registry(final_registry)
@@ -738,7 +754,7 @@ def run_public_evolution(
         "to_version": cur_version,
         "promoted": promoted_any,
         "decision": "PROMOTED" if promoted_any else ("ELIGIBLE_HOLD" if (last_winner_id and not auto_promote) else "NO_PROMOTION"),
-        "reason": last_reason,
+        "reason": final_reason,
         "stop_reason": stop_reason,
         "rounds_executed": len(rounds_log),
         "max_rounds": eff_max_rounds,
@@ -746,11 +762,12 @@ def run_public_evolution(
         "elapsed_minutes": elapsed_minutes,
         "rounds_log": rounds_log,
         "comparisons": last_comparisons,
-        "winner_id": last_winner_id,
+        "winner_id": final_winner_id,
         "final_registry": final_registry,
         "refreshed_outcomes": refreshed_outcomes,
         "updated_checkpoints": updated_checkpoints,
         "llm_calls": llm_calls,
+        "llm_errors": llm_errors[:20],
     }
 
 
