@@ -183,6 +183,59 @@ def _model_rank(name: str) -> Tuple[int, int, str]:
     return (ver, tier, name)
 
 
+class GeminiUnavailable(RuntimeError):
+    """Gemini 已重試仍不可用；kind 供停機原因判讀，detail 只含狀態碼與 quotaId。"""
+
+    LABELS = {
+        "daily_quota": "今日請求額度用完，要等額度重置",
+        "no_quota": "這把金鑰對此模型沒有額度",
+        "billing": "帳單或預付餘額問題",
+        "rate_limit": "超過每分鐘上限，等候後仍未恢復",
+        "server": "Gemini 伺服器忙碌或連線逾時，等候後仍未恢復",
+        "bad_output": "Gemini 連續回傳無法解析的內容",
+        "missing": "找不到可用的模型",
+        "fatal": "請求被拒，請檢查金鑰或請求格式",
+    }
+
+    def __init__(self, kind: str, detail: str) -> None:
+        self.kind = kind
+        self.detail = detail
+        super().__init__(f"{self.LABELS.get(kind, kind)}（{detail}）")
+
+
+def _classify_http_error(code: int, body: str) -> Tuple[str, float, str]:
+    """回傳 (kind, 建議等候秒數, 可公開的簡短說明)。不輸出原始訊息，避免帶出專案資訊。"""
+    status, message, delay = "", body, 0.0
+    quota_ids: List[str] = []
+    try:
+        err = json.loads(body).get("error") or {}
+        status, message = str(err.get("status") or ""), str(err.get("message") or "")
+        for item in err.get("details") or []:
+            quota_ids += [str(v.get("quotaId") or "") for v in item.get("violations") or []]
+            found = re.match(r"([\d.]+)s$", str(item.get("retryDelay") or ""))
+            if found:
+                delay = float(found.group(1))
+    except (ValueError, AttributeError, TypeError):
+        pass
+    quota_ids = [re.sub(r"[^A-Za-z0-9_-]", "", q)[:90] for q in quota_ids if q]
+    parts = [f"HTTP {code}", re.sub(r"[^A-Z_]", "", status), *sorted(set(quota_ids))]
+    detail = " ".join(p for p in parts if p).strip()
+    lower = message.lower()
+    if code == 404:
+        return "missing", 0.0, detail
+    if code == 402 or (code == 429 and re.search(r"prepay|credits? (are|is) depleted|spending cap", lower)):
+        return "billing", 0.0, detail
+    if code == 429:
+        if re.search(r"limit: 0\b", lower):
+            return "no_quota", 0.0, detail
+        if any("perday" in q.lower() for q in quota_ids):
+            return "daily_quota", 0.0, detail
+        return "rate_limit", delay, detail
+    if code in {408, 500, 502, 503, 504}:
+        return "server", delay, detail
+    return "fatal", 0.0, detail
+
+
 class PublicGeminiClient:
     """Minimal stdlib Gemini REST client using `x-goog-api-key` header."""
 
@@ -196,6 +249,13 @@ class PublicGeminiClient:
         else:
             self.models = list(DEFAULT_MODEL_CASCADE)
         self._discovered: Optional[List[str]] = None
+        self._pinned_model: Optional[str] = None
+        # 免費層每分鐘請求數很低：兩次請求至少間隔這麼久，並在受限時等到窗口恢復
+        self.min_interval_seconds = float(os.environ.get("GEMINI_MIN_INTERVAL_SECONDS") or 13.0)
+        self.max_wait_seconds = float(os.environ.get("GEMINI_MAX_WAIT_SECONDS") or 600.0)
+        self.deadline: Optional[float] = None
+        self._last_request_at: Optional[float] = None
+        self.error_logs: List[str] = []
 
     @property
     def is_configured(self) -> bool:
@@ -270,40 +330,66 @@ class PublicGeminiClient:
     ) -> Tuple[Dict[str, Any], UsageStat]:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured")
-        errors: List[str] = []
-        tried: List[str] = []
-        for model in self.models:
-            tried.append(model)
-            try:
-                return self._call_model(model, system_prompt, user_prompt, temperature, timeout)
-            except urllib.error.HTTPError as exc:
-                err_body = ""
+        started = time.monotonic()
+        failure = GeminiUnavailable("missing", "no model")
+        bad_outputs = 0
+        wait_round = 0
+        while True:
+            # 釘住第一個成功的模型：同一次執行不換模型，前後分數才能比較
+            queue = [self._pinned_model] if self._pinned_model else list(self.models)
+            discovered = bool(self._pinned_model)
+            suggested = 0.0
+            retryable = False
+            while queue or not discovered:
+                if not queue:
+                    discovered = True
+                    queue = [m for m in self._discover_models() if m not in self.models]
+                    continue
+                model = queue.pop(0)
+                self._pace()
                 try:
-                    err_body = exc.read().decode("utf-8", errors="replace")[:200]
-                except Exception:
-                    pass
-                errors.append(f"{model}: HTTP {exc.code}")
-                if exc.code in {429, 500, 503} or "RESOURCE_EXHAUSTED" in err_body:
-                    time.sleep(1.5)
-                    continue
-                if exc.code == 404:
-                    continue
-                raise RuntimeError(f"Gemini HTTP {exc.code} on {model}") from exc
-            except Exception as exc:
-                errors.append(f"{model}: {type(exc).__name__}")
-                continue
-        for model in [m for m in self._discover_models() if m not in tried]:
-            try:
-                return self._call_model(model, system_prompt, user_prompt, temperature, timeout)
-            except urllib.error.HTTPError as exc:
-                errors.append(f"{model}(disc): HTTP {exc.code}")
-                if exc.code in {429, 500, 503}:
-                    time.sleep(1.5)
-                continue
-            except Exception as exc:
-                errors.append(f"{model}(disc): {type(exc).__name__}")
-                continue
-        raise RuntimeError("All Gemini models failed: " + ", ".join(errors[:8]))
+                    res = self._call_model(model, system_prompt, user_prompt, temperature, timeout)
+                    self._pinned_model = model
+                    return res
+                except urllib.error.HTTPError as exc:
+                    try:
+                        body = exc.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        body = ""
+                    kind, delay, detail = _classify_http_error(exc.code, body)
+                except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                    kind, delay, detail = "server", 0.0, type(exc).__name__
+                except Exception as exc:
+                    kind, delay, detail = "bad_output", 0.0, type(exc).__name__
+                    bad_outputs += 1
+                line = f"[gemini] {model}: {kind} {detail}"
+                print(line, file=sys.stderr, flush=True)
+                if len(self.error_logs) < 200:
+                    self.error_logs.append(line)
+                if kind != "missing" or failure.kind == "missing":
+                    failure = GeminiUnavailable(kind, f"{model} {detail}")
+                if kind == "fatal":
+                    raise failure
+                if kind in {"rate_limit", "server"} or (kind == "bad_output" and bad_outputs < 3):
+                    retryable = True
+                    suggested = max(suggested, delay)
+            if not retryable:
+                raise failure
+            wait = max(suggested + 1.0, min(120.0, 15.0 * (2**wait_round)))
+            wait_round += 1
+            now = time.monotonic()
+            if now + wait - started > self.max_wait_seconds or (self.deadline and now + wait > self.deadline):
+                raise failure
+            self._sleep(wait)
+
+    def _sleep(self, seconds: float) -> None:
+        if seconds > 0 and os.environ.get("RSI_FAST_TEST") != "1":
+            time.sleep(seconds)
+
+    def _pace(self) -> None:
+        if self._last_request_at is not None:
+            self._sleep(self.min_interval_seconds - (time.monotonic() - self._last_request_at))
+        self._last_request_at = time.monotonic()
 
 
 def _classify_tn_outcome(signal_type: str, ret_pct: float) -> str:
@@ -527,6 +613,7 @@ def run_public_evolution(
     refreshed_outcomes, updated_checkpoints = refresh_public_outcomes(outcome_entries, mock=mock)
 
     client = gemini if gemini is not None else PublicGeminiClient()
+    client.deadline = deadline - 60.0
     rounds_log: List[Dict[str, Any]] = []
     llm_calls: List[Dict[str, Any]] = []
     llm_errors: List[str] = []
@@ -628,6 +715,7 @@ def run_public_evolution(
 
             raw_eval: Optional[Dict[str, Any]] = None
             judge_model = "deterministic-mock"
+            judge_err: Optional[Exception] = None
             if not mock and client.is_configured:
                 judge_sys = (
                     f"{NOT_TRADING_HEADER}。你是獨立盲測的『Blind Judge 客觀裁判』。"
@@ -655,6 +743,7 @@ def run_public_evolution(
                     if isinstance(j_parsed.get("Policy_A"), dict) and isinstance(j_parsed.get("Policy_B"), dict):
                         raw_eval = j_parsed
                 except Exception as exc:
+                    judge_err = exc
                     llm_errors.append(f"r{round_idx}/judge({cid}): {type(exc).__name__}: {str(exc)[:180]}")
                     raw_eval = None
 
@@ -669,6 +758,15 @@ def run_public_evolution(
             base_scores = _sum_dims(raw_eval[base_label])
             eligible, delta, reject_reasons = evaluate_promotion_gate(cur_roles, base_scores, cand_scores)
             changed_roles = [r for r in ALLOWED_ROLES if list(cur_roles.get(r) or []) != list(cand["roles"].get(r) or [])]
+
+            if not mock and judge_model == "deterministic-mock":
+                eligible = False
+                fail_msg = (
+                    f"評分模型失敗，公式打分不得進版（{judge_err}）"
+                    if isinstance(judge_err, GeminiUnavailable)
+                    else "評分模型失敗，公式打分不得進版"
+                )
+                reject_reasons = [fail_msg, *reject_reasons]
 
             comp = {
                 "candidate_id": cid,
@@ -768,6 +866,7 @@ def run_public_evolution(
         "updated_checkpoints": updated_checkpoints,
         "llm_calls": llm_calls,
         "llm_errors": llm_errors[:20],
+        "gemini_error_logs": list(getattr(client, "error_logs", []))[:100],
     }
 
 
